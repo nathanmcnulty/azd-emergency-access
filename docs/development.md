@@ -4,15 +4,19 @@
 
 ## Validate a change
 
-Run the same core checks used by GitHub Actions:
+Use PowerShell 7.6 or later for offline validation. Install the pinned test
+dependencies and Bicep once, then run the maintained validator:
 
 ```powershell
-$result = Invoke-Pester ./tests -PassThru
-if ($result.FailedCount -gt 0) { throw 'Pester validation failed.' }
-
-az bicep build --file ./infra/main.bicep
-git diff --exit-code -- ./infra/main.json
+Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Scope CurrentUser -Force
+Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
+az bicep install --version v0.42.1
+./scripts/Test-Repository.ps1
 ```
+
+The validator reports the selected PowerShell and Pester versions, runs the
+test suite, parses source and metadata, and checks compiled ARM parity.
+GitHub validation also checks the generated ARM file byte for byte.
 
 The repository's [`.gitattributes`](../.gitattributes) keeps Bicep and embedded PowerShell inputs on LF endings so Windows and Linux produce the same ARM template hash.
 
