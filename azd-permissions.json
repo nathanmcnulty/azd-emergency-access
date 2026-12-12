@@ -1,0 +1,326 @@
+{
+  "schemaVersion": "1.0",
+  "solutionId": "azd-emergency-access",
+  "status": "implemented",
+  "coverage": "partial",
+  "reviewedOn": "2026-12-12",
+  "requirements": [
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Automation Contributor",
+      "principal": "runbook-publisher-managed-identity",
+      "phase": "deployment",
+      "feature": "automation-scheduled",
+      "defaultEnabled": false,
+      "scope": "Deployed Automation account",
+      "rationale": "The automation-scheduled mode gives the deployment script's user-assigned identity access to publish the runbook in this account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/automation-scheduled.bicep",
+          "sha256": "80ea02c91e77f3889ba3ff28a1740329bea6c1a621906997ceb9e9c0af53257c",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/management-and-governance"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Storage Blob Data Owner",
+      "principal": "scheduled-function-managed-identity",
+      "phase": "runtime",
+      "feature": "function-scheduled",
+      "defaultEnabled": false,
+      "scope": "Storage account for the selected Function",
+      "rationale": "The function-scheduled module assigns this data role to its Function managed identity on the provisioned storage account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/function-scheduled.bicep",
+          "sha256": "eae17bf91efd33c5f0e8af6f310b18051a0d8559d076a949c3d5990e21e0e312"
+        },
+        {
+          "path": "infra/modules/storage.bicep",
+          "sha256": "3736197f9832fe62ade35916d43335c978bb2cf31e0af7d94297d90d32d54662",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Storage Queue Data Contributor",
+      "principal": "scheduled-function-managed-identity",
+      "phase": "runtime",
+      "feature": "function-scheduled",
+      "defaultEnabled": false,
+      "scope": "Storage account for the selected Function",
+      "rationale": "The function-scheduled module assigns this data role to its Function managed identity on the provisioned storage account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/function-scheduled.bicep",
+          "sha256": "eae17bf91efd33c5f0e8af6f310b18051a0d8559d076a949c3d5990e21e0e312"
+        },
+        {
+          "path": "infra/modules/storage.bicep",
+          "sha256": "3736197f9832fe62ade35916d43335c978bb2cf31e0af7d94297d90d32d54662",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Storage Table Data Contributor",
+      "principal": "scheduled-function-managed-identity",
+      "phase": "runtime",
+      "feature": "function-scheduled",
+      "defaultEnabled": false,
+      "scope": "Storage account for the selected Function",
+      "rationale": "The function-scheduled module assigns this data role to its Function managed identity on the provisioned storage account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/function-scheduled.bicep",
+          "sha256": "eae17bf91efd33c5f0e8af6f310b18051a0d8559d076a949c3d5990e21e0e312"
+        },
+        {
+          "path": "infra/modules/storage.bicep",
+          "sha256": "3736197f9832fe62ade35916d43335c978bb2cf31e0af7d94297d90d32d54662",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Monitoring Metrics Publisher",
+      "principal": "scheduled-function-managed-identity",
+      "phase": "runtime",
+      "feature": "function-scheduled",
+      "defaultEnabled": false,
+      "scope": "Application Insights component for the selected Function",
+      "rationale": "The function-scheduled module supplies its Function managed identity to the enabled Application Insights component.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/function-scheduled.bicep",
+          "sha256": "eae17bf91efd33c5f0e8af6f310b18051a0d8559d076a949c3d5990e21e0e312"
+        },
+        {
+          "path": "infra/modules/observability.bicep",
+          "sha256": "fb97dc3598f710870c0165c3995eb64ce0a81b6f9eb08e84cac47a90a5041673",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Storage Blob Data Owner",
+      "principal": "sentinel-function-managed-identity",
+      "phase": "runtime",
+      "feature": "sentinel-function",
+      "defaultEnabled": false,
+      "scope": "Storage account for the selected Function",
+      "rationale": "The sentinel-function module assigns this data role to its Function managed identity on the provisioned storage account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/sentinel-function.bicep",
+          "sha256": "1d612dbf6a09f22df9c020c3961129ae872e191330f17ed19b30fda6f45fbef0"
+        },
+        {
+          "path": "infra/modules/storage.bicep",
+          "sha256": "3736197f9832fe62ade35916d43335c978bb2cf31e0af7d94297d90d32d54662",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Storage Queue Data Contributor",
+      "principal": "sentinel-function-managed-identity",
+      "phase": "runtime",
+      "feature": "sentinel-function",
+      "defaultEnabled": false,
+      "scope": "Storage account for the selected Function",
+      "rationale": "The sentinel-function module assigns this data role to its Function managed identity on the provisioned storage account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/sentinel-function.bicep",
+          "sha256": "1d612dbf6a09f22df9c020c3961129ae872e191330f17ed19b30fda6f45fbef0"
+        },
+        {
+          "path": "infra/modules/storage.bicep",
+          "sha256": "3736197f9832fe62ade35916d43335c978bb2cf31e0af7d94297d90d32d54662",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Storage Table Data Contributor",
+      "principal": "sentinel-function-managed-identity",
+      "phase": "runtime",
+      "feature": "sentinel-function",
+      "defaultEnabled": false,
+      "scope": "Storage account for the selected Function",
+      "rationale": "The sentinel-function module assigns this data role to its Function managed identity on the provisioned storage account.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/sentinel-function.bicep",
+          "sha256": "1d612dbf6a09f22df9c020c3961129ae872e191330f17ed19b30fda6f45fbef0"
+        },
+        {
+          "path": "infra/modules/storage.bicep",
+          "sha256": "3736197f9832fe62ade35916d43335c978bb2cf31e0af7d94297d90d32d54662",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Monitoring Metrics Publisher",
+      "principal": "sentinel-function-managed-identity",
+      "phase": "runtime",
+      "feature": "sentinel-function",
+      "defaultEnabled": false,
+      "scope": "Application Insights component for the selected Function",
+      "rationale": "The sentinel-function module supplies its Function managed identity to the enabled Application Insights component.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/sentinel-function.bicep",
+          "sha256": "1d612dbf6a09f22df9c020c3961129ae872e191330f17ed19b30fda6f45fbef0"
+        },
+        {
+          "path": "infra/modules/observability.bicep",
+          "sha256": "fb97dc3598f710870c0165c3995eb64ce0a81b6f9eb08e84cac47a90a5041673",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Microsoft Sentinel Automation Contributor",
+      "principal": "microsoft-sentinel-service-principal",
+      "phase": "runtime",
+      "feature": "sentinel-function",
+      "defaultEnabled": false,
+      "scope": "Playbook resource group",
+      "rationale": "The sentinel-function mode grants the supplied Sentinel service principal access to invoke its remediation playbook.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modes/sentinel-function.bicep",
+          "sha256": "1d612dbf6a09f22df9c020c3961129ae872e191330f17ed19b30fda6f45fbef0",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Microsoft Sentinel Automation Contributor",
+      "principal": "microsoft-sentinel-service-principal",
+      "phase": "runtime",
+      "feature": "sentinel-activity-alerts-outside-sentinel-function",
+      "defaultEnabled": false,
+      "scope": "Playbook resource group",
+      "rationale": "Optional Sentinel activity alerts assign this role only outside sentinel-function mode, which already supplies the resource-group assignment.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modules/sentinel-activity-alerting.bicep",
+          "sha256": "abdb62395f3dec80c5077c018d86b6618b46688bdd19df70ceceb0eeb78d0e17",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security"
+        }
+      ]
+    },
+    {
+      "resource": "https://management.azure.com",
+      "kind": "azure-rbac",
+      "permission": "Microsoft Sentinel Reader",
+      "principal": "activity-notification-playbook-managed-identity",
+      "phase": "runtime",
+      "feature": "sentinel-activity-alerts",
+      "defaultEnabled": false,
+      "scope": "Selected Microsoft Sentinel workspace",
+      "rationale": "Optional Sentinel activity alerts grant the notification playbook identity read access on the selected workspace, including when it is in another subscription.",
+      "evidenceState": "code",
+      "evidence": [
+        {
+          "path": "infra/main.bicep",
+          "sha256": "2c6c8c5257f4121bb3228ca7458d8fffffe53c785c7db90a7e140f0a9dca6dca"
+        },
+        {
+          "path": "infra/modules/sentinel-activity-alerting.bicep",
+          "sha256": "abdb62395f3dec80c5077c018d86b6618b46688bdd19df70ceceb0eeb78d0e17"
+        },
+        {
+          "path": "infra/modules/sentinel-activity-rules.bicep",
+          "sha256": "95fc5cf4b1324b397945f9aee7bf8cb89aa5eaf7b295dc5a4c1f0b9ba394abc8",
+          "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security"
+        }
+      ]
+    }
+  ],
+  "gaps": [
+    "The inventory covers the role assignments declared by the Azure templates. Operator permissions to provision, maintain, or remove resources are outside its scope.",
+    "Microsoft Graph consent, application-level invocation permissions, and connector authorization vary with deployment mode and alert delivery settings.",
+    "Effective tenant permissions require separate validation for the selected deployment."
+  ]
+}

@@ -63,7 +63,10 @@ Describe 'Optional Sentinel emergency activity alerting' {
     }
 
     It 'fails validation when the checked-in ARM template differs from compiled Bicep' {
-        $validateWorkflow | Should -Match 'az bicep install --version v0.42.1'
+        $validateWorkflow | Should -Match 'AZURE_BICEP_USE_BINARY_FROM_PATH: "false"'
+        $validateWorkflow | Should -Match 'BICEP_VERSION: "0\.42\.1"'
+        $validateWorkflow | Should -Match 'az bicep install --version "v\$BICEP_VERSION"'
+        $validateWorkflow | Should -Match 'installed=\$\(az bicep version\)'
         $validateWorkflow | Should -Match 'az bicep build --file infra/main.bicep'
         $validateWorkflow | Should -Match 'git diff --exit-code -- infra/main.json'
     }

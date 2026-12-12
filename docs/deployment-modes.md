@@ -45,4 +45,6 @@ The playbook invokes the Function with managed identity. App Service Authenticat
 
 Depending on the selected mode, the deployment creates the workload, managed identities, least-privilege role assignments, operational logging, and supporting storage. Function storage uses identity-based access with shared-key access disabled.
 
+The [permission manifest](../azd-permissions.json) inventories the Azure role assignments declared by the templates and records their mode or alerting conditions. The Bicep template requires a deployment mode and supplies no default. The wizard recommends `function-scheduled`. The manifest covers Azure RBAC only. Graph consent, operator access, and application-level authorization are tracked separately in [Identity and authentication](identity-and-authentication.md).
+
 For exact resource definitions, review [`infra/main.bicep`](../infra/main.bicep) and the [`infra/modes`](../infra/modes) folder.
