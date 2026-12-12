@@ -63,7 +63,18 @@ jobs:
           }
 
       - name: Build Bicep and verify the generated ARM template
+        env:
+          AZURE_BICEP_USE_BINARY_FROM_PATH: "false"
+          BICEP_VERSION: "0.42.1"
         run: |
-          az bicep install --version v0.42.1
+          az bicep install --version "v$BICEP_VERSION"
+          installed=$(az bicep version)
+          case "$installed" in
+            "Bicep CLI version $BICEP_VERSION ("*) printf '%s\n' "$installed" ;;
+            *)
+              printf 'Expected Bicep %s, got: %s\n' "$BICEP_VERSION" "$installed" >&2
+              exit 1
+              ;;
+          esac
           az bicep build --file infra/main.bicep
           git diff --exit-code -- infra/main.json
