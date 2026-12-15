@@ -12,6 +12,6 @@ permissions:
 jobs:
   catalog:
     name: azd catalog metadata
-    uses: nathanmcnulty/azd-reference/.github/workflows/catalog-metadata.yml@be74abe866a76292e31c10dcdf9ac424b4dae4fc
+    uses: nathanmcnulty/azd-reference/.github/workflows/catalog-metadata.yml@9b80fdb02f7e79720da0f639e9846ca95fac5a38
     permissions:
       contents: read
