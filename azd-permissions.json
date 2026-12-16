@@ -23,7 +23,7 @@
         },
         {
           "path": "infra/modes/automation-scheduled.bicep",
-          "sha256": "b61dc0d30dc2cb3cd6e82b9346eca42c6d43a8b9eed83dd0c4d1328f6b352307",
+          "sha256": "80ea02c91e77f3889ba3ff28a1740329bea6c1a621906997ceb9e9c0af53257c",
           "documentationUrl": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/management-and-governance"
         }
       ]
