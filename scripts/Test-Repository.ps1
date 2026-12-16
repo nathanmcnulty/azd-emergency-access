@@ -66,13 +66,6 @@ if ($parseErrors.Count -gt 0) {
 Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/functions') -Recurse -Filter '*.json' -File |
     ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json | Out-Null }
 
-$pester = Get-Module -ListAvailable Pester |
-    Where-Object Version -ge ([version] '6.2.0') |
-    Sort-Object Version -Descending |
-    Select-Object -First 1
-if (-not $pester) {
-    throw 'Pester 6.2.0 or later is required for offline repository validation.'
-}
 $graphAuthentication = Get-Module -ListAvailable Microsoft.Graph.Authentication |
     Where-Object Version -ge ([version] '2.30.0') |
     Sort-Object Version -Descending |
@@ -81,7 +74,19 @@ if (-not $graphAuthentication) {
     throw 'Microsoft.Graph.Authentication 2.30.0 or later is required for offline repository tests.'
 }
 
+$pester = Get-Module -ListAvailable Pester |
+    Where-Object Version -ge ([version]'6.2.0') |
+    Sort-Object Version -Descending |
+    Select-Object -First 1
+if (-not $pester) {
+    throw 'Pester 6.2.0 or later is required for offline repository validation.'
+}
 Import-Module $pester.Path -Force
+$loadedPester = @(Get-Module Pester)
+if ($loadedPester.Count -ne 1 -or $loadedPester[0].Version -ne $pester.Version) {
+    throw "Failed to load the selected Pester version $($pester.Version)."
+}
+Write-Output "Validation PowerShell $($PSVersionTable.PSVersion), Pester $($loadedPester[0].Version)"
 Set-StrictMode -Off
 try {
     $testResult = Invoke-Pester -Path (Join-Path $repositoryRoot 'tests') -Output Detailed -PassThru
@@ -89,8 +94,9 @@ try {
 finally {
     Set-StrictMode -Version Latest
 }
-if ($testResult.Result -ne 'Passed' -or $testResult.TotalCount -eq 0) {
-    throw "$($testResult.FailedCount) repository test(s) failed."
+if ($testResult.Result -ne 'Passed' -or $testResult.TotalCount -eq 0 -or
+    $testResult.SkippedCount -ne 0 -or $testResult.InconclusiveCount -ne 0 -or $testResult.NotRunCount -ne 0) {
+    throw "Repository tests did not complete successfully. Failed: $($testResult.FailedCount)."
 }
 
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
