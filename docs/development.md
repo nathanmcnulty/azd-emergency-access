@@ -4,7 +4,8 @@
 
 ## Validate a change
 
-Use PowerShell 7.6 or later for offline validation. Install the pinned test
+Use PowerShell 7.6 or later and Pester 6.2.0 or later for offline validation.
+GitHub Actions pins Pester 6.2.0. To match CI locally, install the test
 dependencies and Bicep once, then run the maintained validator:
 
 ```powershell
