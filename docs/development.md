@@ -51,3 +51,8 @@ Changes to catalog inputs on `main` trigger [the publishing workflow](../.github
 - Do not weaken exact-ownership teardown guards to make cleanup more convenient.
 
 Protect `main` with required pull requests and the `validate` status check. Create releases only from a verified, GitHub-signed commit on protected `main`, enable immutable GitHub releases, and verify the release attestation after publication. Direct production consumers to a protected versioned tag or immutable commit rather than floating `main`.
+
+## Flex Function runtime
+
+The Flex Function worker uses PowerShell 7.6 on .NET 10 LTS. See the
+[Functions runtime contract](https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-powershell#powershell-versions).
