@@ -74,12 +74,19 @@ if (-not $graphAuthentication) {
     throw 'Microsoft.Graph.Authentication 2.30.0 or later is required for offline repository tests.'
 }
 
-Import-Module Pester -RequiredVersion 6.2.0 -Force
-$pester = @(Get-Module Pester)
-if ($pester.Count -ne 1 -or $pester[0].Version -ne [version]'6.2.0') {
-    throw 'Pester 6.2.0 is required for offline repository validation.'
+$pester = Get-Module -ListAvailable Pester |
+    Where-Object Version -ge ([version]'6.2.0') |
+    Sort-Object Version -Descending |
+    Select-Object -First 1
+if (-not $pester) {
+    throw 'Pester 6.2.0 or later is required for offline repository validation.'
 }
-Write-Output "Validation PowerShell $($PSVersionTable.PSVersion), Pester $($pester[0].Version)"
+Import-Module $pester.Path -Force
+$loadedPester = @(Get-Module Pester)
+if ($loadedPester.Count -ne 1 -or $loadedPester[0].Version -ne $pester.Version) {
+    throw "Failed to load the selected Pester version $($pester.Version)."
+}
+Write-Output "Validation PowerShell $($PSVersionTable.PSVersion), Pester $($loadedPester[0].Version)"
 Set-StrictMode -Off
 try {
     $testResult = Invoke-Pester -Path (Join-Path $repositoryRoot 'tests') -Output Detailed -PassThru
