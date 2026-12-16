@@ -27,6 +27,12 @@ Also parse all PowerShell files and JSON metadata before publishing. The `Valida
 
 [`infra/main.bicep`](../infra/main.bicep) is the source of truth and [`infra/main.json`](../infra/main.json) is its checked-in generated form. Always regenerate and review both together after changing Bicep. Do not hand-edit the generated JSON.
 
+## Azure Automation runtime
+
+In Automation scheduled mode the runbook binds to PowerShell 7.6 on .NET 10,
+with Az 15.1.0 selected as the default runtime package.
+See [Azure Automation runbook support](https://learn.microsoft.com/en-us/azure/automation/automation-runbook-types#powershell-runbooks).
+
 ## Catalog metadata
 
 Public catalog metadata is stored in [`.azd/catalog.json`](../.azd/catalog.json). Keep its quickstart synchronized with the root README and test the real public-template initialization path before release.
