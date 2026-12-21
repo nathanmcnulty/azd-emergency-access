@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $graphRoot = 'https://graph.microsoft.com'
 Import-Module "$PSScriptRoot\Tenant.Guards.psm1" -Force
 Import-Module "$PSScriptRoot\EmergencyAccess.GraphAuthentication.psm1" -Force
+Import-Module "$PSScriptRoot\EmergencyAccess.GraphCollections.psm1" -Force
 Import-Module "$PSScriptRoot\..\src\functions\shared\EmergencyAccess.Remediation.psm1" -Force
 Assert-AzdTenantContext
 
@@ -33,6 +34,7 @@ function Invoke-Graph {
         Method = $Method
         Uri = "$graphRoot/$version/$($Path.TrimStart('/'))"
         ContentType = 'application/json'
+        ErrorAction = 'Stop'
     }
     if ($null -ne $Body) {
         $parameters.Body = $Body | ConvertTo-Json -Depth 20 -Compress
@@ -41,8 +43,10 @@ function Invoke-Graph {
         Invoke-MgGraphRequest @parameters
     }
     catch {
-        $status = [int]$_.Exception.Response.StatusCode
-        throw "Microsoft Graph $Method $Path failed with HTTP $status. $($_.ErrorDetails.Message)"
+        $response = Get-EmergencyAccessGraphField -Response $_.Exception -Name 'Response'
+        $status = Get-EmergencyAccessGraphField -Response $response -Name 'StatusCode'
+        if ($null -eq $status) { throw }
+        throw "Microsoft Graph $Method $Path failed with HTTP $([int]$status). $($_.Exception.Message)"
     }
 }
 
@@ -179,22 +183,29 @@ function Assert-DistinctEmergencyUsers {
 }
 
 function Get-GraphCollection {
-    param([Parameter(Mandatory)][string] $Path)
+    param(
+        [Parameter(Mandatory)][string] $Path,
+        [string[]] $IdentityProperties = @('id')
+    )
 
     $items = [Collections.Generic.List[object]]::new()
-    $nextLink = "$graphRoot/v1.0/$($Path.TrimStart('/'))"
-    while ($nextLink) {
-        try {
-            $page = Invoke-MgGraphRequest -Method GET -Uri $nextLink -ContentType 'application/json'
+    $initialUri = [uri]"$graphRoot/v1.0/$($Path.TrimStart('/'))"
+    $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $nextLink = $initialUri.AbsoluteUri
+    while ($null -ne $nextLink) {
+        $pageUri = $null
+        if ($nextLink -isnot [string] -or
+            -not [uri]::TryCreate($nextLink, [UriKind]::Absolute, [ref]$pageUri) -or
+            $pageUri.Scheme -cne 'https' -or $pageUri.Authority -ine $initialUri.Authority -or
+            $pageUri.UserInfo -or $pageUri.Fragment -or $pageUri.AbsolutePath -ine $initialUri.AbsolutePath -or
+            -not $visited.Add($pageUri.AbsoluteUri)) {
+            throw 'Microsoft Graph returned an invalid collection continuation.'
         }
-        catch {
-            $status = [int]$_.Exception.Response.StatusCode
-            throw "Microsoft Graph GET $Path failed with HTTP $status. $($_.ErrorDetails.Message)"
-        }
-        foreach ($item in @($page.value)) {
+        $page = Invoke-MgGraphRequest -Method GET -Uri $pageUri.AbsoluteUri -ContentType 'application/json' -ErrorAction Stop
+        foreach ($item in @(Get-EmergencyAccessGraphRows $page 'value' -IdentityProperties $IdentityProperties)) {
             $items.Add($item)
         }
-        $nextLink = $page.'@odata.nextLink'
+        $nextLink = Get-EmergencyAccessGraphField $page '@odata.nextLink'
     }
     return @($items)
 }
@@ -208,9 +219,10 @@ function Confirm-EmergencyGroupAdoption {
     )
 
     $members = @(Get-GraphCollection "groups/$($Group.id)/members?`$select=id,displayName,userPrincipalName")
-    $selectedIds = @($Users.id)
+    $selectedIds = @($Users | ForEach-Object { $_.id })
+    $memberIds = @($members | ForEach-Object { $_.id })
     if ($RequireSelectedMembers) {
-        $missingIds = @($selectedIds | Where-Object { $_ -notin @($members.id) })
+        $missingIds = @($selectedIds | Where-Object { $_ -notin $memberIds })
         if ($missingIds.Count -gt 0) {
             throw "Externally managed emergency group '$($Group.displayName)' does not contain selected emergency user object ID(s): $($missingIds -join ', '). No identity changes were made."
         }
@@ -218,7 +230,7 @@ function Confirm-EmergencyGroupAdoption {
 
     $effectiveMembers = @($members)
     if ($IncludeMissingSelectedMembers) {
-        foreach ($user in $Users | Where-Object { $_.id -notin @($members.id) }) {
+        foreach ($user in $Users | Where-Object { $_.id -notin $memberIds }) {
             $effectiveMembers += [pscustomobject]@{
                 id = $user.id
                 displayName = $user.displayName
@@ -386,21 +398,26 @@ function Revoke-EmergencyUserSessions {
 function Ensure-GraphAppRoles {
     param([Parameter(Mandatory)][string] $PrincipalId)
 
-    $graph = (Invoke-Graph GET "servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id,appRoles").value |
-        Select-Object -First 1
-    if (-not $graph) {
-        throw 'Microsoft Graph service principal was not found in this tenant.'
+    $principals = @(Get-GraphCollection "servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'&`$select=id,appRoles")
+    if ($principals.Count -ne 1) {
+        throw 'Microsoft Graph service principal was not resolved exactly once in this tenant.'
     }
-    $existing = (Invoke-Graph GET "servicePrincipals/$PrincipalId/appRoleAssignments").value
+    $graph = $principals[0]
+    $appRoles = @(Get-EmergencyAccessGraphRows $graph 'appRoles')
+    $existing = @(Get-GraphCollection "servicePrincipals/$PrincipalId/appRoleAssignments" -IdentityProperties @('appRoleId', 'resourceId'))
+    $assignedIds = @($existing | Where-Object { $_.resourceId -eq $graph.id } | ForEach-Object { $_.appRoleId })
     # Application.Read.All is required by a current Conditional Access PATCH permissions issue.
-    foreach ($permission in 'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All') {
-        $role = $graph.appRoles | Where-Object {
+    $requiredRoles = foreach ($permission in 'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All') {
+        $matches = @($appRoles | Where-Object {
             $_.value -eq $permission -and 'Application' -in $_.allowedMemberTypes
-        } | Select-Object -First 1
-        if (-not $role) {
-            throw "Microsoft Graph application role '$permission' was not found."
+        })
+        if ($matches.Count -ne 1) {
+            throw "Microsoft Graph application role '$permission' was not resolved exactly once."
         }
-        if ($role.id -notin @($existing.appRoleId)) {
+        $matches[0]
+    }
+    foreach ($role in $requiredRoles) {
+        if ($role.id -notin $assignedIds) {
             Invoke-Graph POST "servicePrincipals/$PrincipalId/appRoleAssignments" @{
                 principalId = $PrincipalId
                 resourceId = $graph.id
@@ -553,20 +570,21 @@ function Ensure-FunctionApiRoleAssignment {
     }
 
     $encodedFilter = [Uri]::EscapeDataString("appId eq '$($env:AZD_FUNCTION_AUTH_CLIENT_ID)'")
-    $apiPrincipal = (Invoke-Graph GET "servicePrincipals?`$filter=$encodedFilter&`$select=id,appRoles").value |
-        Select-Object -First 1
-    if (-not $apiPrincipal) {
-        throw 'The Function authentication service principal was not found.'
+    $principals = @(Get-GraphCollection "servicePrincipals?`$filter=$encodedFilter&`$select=id,appRoles")
+    if ($principals.Count -ne 1) {
+        throw 'The Function authentication service principal was not resolved exactly once.'
     }
-    $role = $apiPrincipal.appRoles |
-        Where-Object { $_.value -eq 'EmergencyAccess.Remediate' } |
-        Select-Object -First 1
-    if (-not $role) {
-        throw "The Function API application role 'EmergencyAccess.Remediate' was not found."
+    $apiPrincipal = $principals[0]
+    $roles = @(Get-EmergencyAccessGraphRows $apiPrincipal 'appRoles' |
+        Where-Object { $_.value -eq 'EmergencyAccess.Remediate' -and 'Application' -in $_.allowedMemberTypes })
+    if ($roles.Count -ne 1) {
+        throw "The Function API application role 'EmergencyAccess.Remediate' was not resolved exactly once."
     }
+    $role = $roles[0]
 
-    $existing = (Invoke-Graph GET "servicePrincipals/$PrincipalId/appRoleAssignments").value
-    if ($role.id -notin @($existing.appRoleId)) {
+    $existing = @(Get-GraphCollection "servicePrincipals/$PrincipalId/appRoleAssignments" -IdentityProperties @('appRoleId', 'resourceId'))
+    $assignedIds = @($existing | Where-Object { $_.resourceId -eq $apiPrincipal.id } | ForEach-Object { $_.appRoleId })
+    if ($role.id -notin $assignedIds) {
         Invoke-Graph POST "servicePrincipals/$PrincipalId/appRoleAssignments" @{
             principalId = $PrincipalId
             resourceId = $apiPrincipal.id
@@ -608,18 +626,23 @@ function Assert-PasskeyPolicyApplicable {
     )
 
     $policy = Invoke-Graph GET 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/Fido2'
-    if ($policy.state -ne 'enabled') {
+    $state = Get-EmergencyAccessGraphField $policy 'state'
+    if ($state -isnot [string] -or $state -notin @('enabled', 'disabled')) {
+        throw 'Microsoft Graph did not return a valid passkey policy state.'
+    }
+    if ($state -ne 'enabled') {
         throw 'The tenant passkey (FIDO2) authentication method policy is disabled. Enable it before privileged roles are assigned.'
     }
-    $target = @($policy.includeTargets | Where-Object id -eq $GroupId | Select-Object -First 1)
+    $includeTargets = @(Get-EmergencyAccessGraphRows $policy 'includeTargets' -UniqueId)
+    $target = @($includeTargets | Where-Object id -eq $GroupId | Select-Object -First 1)
     if ($target.Count -eq 0) {
-        $target = @($policy.includeTargets | Where-Object id -eq 'all_users' | Select-Object -First 1)
+        $target = @($includeTargets | Where-Object id -eq 'all_users' | Select-Object -First 1)
     }
     if ($target.Count -eq 0) {
         throw "The passkey (FIDO2) policy does not directly target all users or emergency group '$GroupId'. Target the emergency group explicitly before privileged roles are assigned."
     }
 
-    $excludeIds = @($policy.excludeTargets.id | Where-Object { $_ })
+    $excludeIds = @(Get-EmergencyAccessGraphRows $policy 'excludeTargets' -UniqueId | ForEach-Object { $_.id })
     if ('all_users' -in $excludeIds -or $GroupId -in $excludeIds) {
         throw "The passkey (FIDO2) policy excludes all users or emergency group '$GroupId'. Remove that exclusion before privileged roles are assigned."
     }
@@ -661,30 +684,46 @@ function Invoke-TapOnboarding {
     $createdTaps = [Collections.Generic.List[object]]::new()
     try {
         $currentTap = Invoke-Graph GET 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass'
-        if ($currentTap.isUsableOnce -eq $true) {
+        $oneTime = Get-EmergencyAccessGraphField $currentTap 'isUsableOnce'
+        if ($oneTime -isnot [bool]) {
+            throw 'Microsoft Graph did not return a valid Temporary Access Pass reuse setting.'
+        }
+        if ($oneTime) {
             throw 'The tenant TAP policy permits only one-time passes. Reusable onboarding was requested, so an Authentication Policy Administrator must explicitly allow multi-use TAPs before rerunning.'
         }
-        if (($null -ne $currentTap.minimumLifetimeInMinutes -and $currentTap.minimumLifetimeInMinutes -gt 60) -or
-            ($null -ne $currentTap.maximumLifetimeInMinutes -and $currentTap.maximumLifetimeInMinutes -lt 60)) {
-            throw "The tenant TAP policy does not permit a 60-minute lifetime (minimum $($currentTap.minimumLifetimeInMinutes), maximum $($currentTap.maximumLifetimeInMinutes)). Adjust the policy deliberately, then rerun."
+        $minimumLifetime = Get-EmergencyAccessGraphField $currentTap 'minimumLifetimeInMinutes'
+        $maximumLifetime = Get-EmergencyAccessGraphField $currentTap 'maximumLifetimeInMinutes'
+        $state = Get-EmergencyAccessGraphField $currentTap 'state'
+        if (($minimumLifetime -isnot [int] -and $minimumLifetime -isnot [long]) -or
+            ($maximumLifetime -isnot [int] -and $maximumLifetime -isnot [long]) -or
+            $state -isnot [string] -or $state -notin @('enabled', 'disabled')) {
+            throw 'Microsoft Graph did not return valid Temporary Access Pass policy settings.'
         }
-        $target = [pscustomobject]@{
-            targetType = 'group'
-            id = $GroupId
-            isRegistrationRequired = $false
+        if ($minimumLifetime -gt 60 -or $maximumLifetime -lt 60) {
+            throw "The tenant TAP policy does not permit a 60-minute lifetime (minimum $minimumLifetime, maximum $maximumLifetime). Adjust the policy deliberately, then rerun."
         }
-        $includeTargets = @($currentTap.includeTargets)
-        if ($GroupId -notin @($includeTargets.id)) {
-            $includeTargets += $target
+
+        $includeTargets = @(Get-EmergencyAccessGraphRows $currentTap 'includeTargets' -UniqueId)
+        $targetIds = @($includeTargets | ForEach-Object { $_.id })
+        $body = @{ '@odata.type' = '#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration' }
+        if ($GroupId -notin $targetIds) {
+            $body.includeTargets = @($includeTargets + [pscustomobject]@{
+                targetType = 'group'
+                id = $GroupId
+                isRegistrationRequired = $false
+            })
+            $targetIds += $GroupId
         }
-        Invoke-Graph PATCH 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass' @{
-            '@odata.type' = '#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration'
-            state = 'enabled'
-            includeTargets = $includeTargets
-        } | Out-Null
-        $verifiedTap = Invoke-Graph GET 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass'
-        if ($verifiedTap.state -ne 'enabled' -or $GroupId -notin @($verifiedTap.includeTargets.id)) {
-            throw 'The Temporary Access Pass policy did not contain the enabled emergency-group target after PATCH.'
+        if ($state -ne 'enabled') { $body.state = 'enabled' }
+        if ($body.Count -gt 1) {
+            Invoke-Graph PATCH 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass' $body | Out-Null
+            $verifiedTap = Invoke-Graph GET 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass'
+            $verifiedIds = @(Get-EmergencyAccessGraphRows $verifiedTap 'includeTargets' -UniqueId | ForEach-Object { $_.id })
+            $verifiedState = Get-EmergencyAccessGraphField $verifiedTap 'state'
+            if ($verifiedState -isnot [string] -or $verifiedState -ne 'enabled' -or
+                @($targetIds | Where-Object { $_ -notin $verifiedIds }).Count -gt 0) {
+                throw 'The Temporary Access Pass policy did not retain the enabled emergency-group target and existing targets after PATCH.'
+            }
         }
 
         try {
