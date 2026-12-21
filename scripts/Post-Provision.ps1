@@ -347,7 +347,7 @@ if ($env:AZD_ENABLE_SENTINEL_ACTIVITY_ALERTS -eq 'true' -and
             & "$PSScriptRoot\Test-Deployment.ps1" -TestDelivery
             & azd env set AZD_SENTINEL_TEAMS_AUTHORIZED true | Out-Null
             if ($LASTEXITCODE -ne 0) {
-                throw 'Teams delivery succeeded, but its validation record could not be persisted.'
+                throw 'The Teams playbook check succeeded, but the connection authorization record could not be persisted.'
             }
         }
     }

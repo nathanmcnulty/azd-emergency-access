@@ -1,5 +1,6 @@
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../scripts/EmergencyAccess.GraphCollections.psm1') -Force
+    Import-Module (Join-Path $PSScriptRoot '../src/functions/shared/EmergencyAccess.Remediation.psm1') -Force
     $bootstrapPath = Join-Path $PSScriptRoot '..\scripts\Bootstrap-Tenant.ps1'
     $tokens = $null
     $parseErrors = $null
@@ -28,6 +29,9 @@ BeforeAll {
         'Set-AzdValue',
         'Clear-AzdValue',
         'Get-GraphCollection',
+        'Get-EmergencySecurityKeyInventory',
+        'Assert-EmergencyUserSuitable',
+        'Resolve-EmergencyGroup',
         'Ensure-GraphAppRoles',
         'Ensure-FunctionApiRoleAssignment',
         'Assert-DistinctEmergencyUsers',
@@ -49,6 +53,9 @@ AfterAll {
         'Set-AzdValue',
         'Clear-AzdValue',
         'Get-GraphCollection',
+        'Get-EmergencySecurityKeyInventory',
+        'Assert-EmergencyUserSuitable',
+        'Resolve-EmergencyGroup',
         'Ensure-GraphAppRoles',
         'Ensure-FunctionApiRoleAssignment',
         'Assert-DistinctEmergencyUsers',
@@ -373,7 +380,7 @@ Describe 'Emergency identity bootstrap behavior' {
 
     It 'counts only device-bound passkey methods after policy validation' {
         Mock Assert-PasskeyPolicyApplicable
-        Mock Invoke-Graph {
+        Mock Invoke-MgGraphRequest {
             [pscustomobject]@{
                 value = @(
                     [pscustomobject]@{ id = 'key-1'; passkeyType = 'deviceBound' },
@@ -404,7 +411,7 @@ Describe 'Emergency identity bootstrap behavior' {
                 Target = [pscustomobject]@{ allowedPasskeyProfiles = @('profile-1') }
             }
         }
-        Mock Invoke-Graph {
+        Mock Invoke-MgGraphRequest {
             [pscustomobject]@{
                 value = @(
                     [pscustomobject]@{ id = 'key-1'; passkeyType = 'deviceBound'; aaGuid = 'blocked-aaguid' },
@@ -423,7 +430,7 @@ Describe 'Emergency identity bootstrap behavior' {
             [pscustomobject]@{ Policy = [pscustomobject]@{}; Target = [pscustomobject]@{} }
         }
         $script:secondKeyId = 'key-2'
-        Mock Invoke-Graph {
+        Mock Invoke-MgGraphRequest {
             [pscustomobject]@{
                 value = @(
                     [pscustomobject]@{ id = 'key-1'; passkeyType = 'deviceBound'; aaGuid = 'aaguid-1' },
@@ -438,6 +445,137 @@ Describe 'Emergency identity bootstrap behavior' {
         $second = Assert-EmergencySecurityKeys -Users $users -GroupId 'group-1'
 
         $first | Should -Not -Be $second
+    }
+
+    It 'rejects a duplicated device-bound method instead of counting two keys' {
+        Mock Assert-PasskeyPolicyApplicable {
+            [pscustomobject]@{ Policy = [pscustomobject]@{}; Target = [pscustomobject]@{} }
+        }
+        Mock Invoke-MgGraphRequest {
+            @{ value = @(
+                @{ id = 'same-method'; passkeyType = 'deviceBound' },
+                @{ id = 'same-method'; passkeyType = 'deviceBound' }
+            ) }
+        }
+        $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
+
+        { Assert-EmergencySecurityKeys -Users $users -GroupId 'group-1' } |
+            Should -Throw '*duplicate FIDO2 authentication method*'
+    }
+
+    It 'qualifies distinct device-bound methods across validated Graph pages' {
+        Mock Assert-PasskeyPolicyApplicable {
+            [pscustomobject]@{ Policy = [pscustomobject]@{}; Target = [pscustomobject]@{} }
+        }
+        Mock Invoke-MgGraphRequest {
+            $page = @{ value = @(@{ id = 'key-1'; passkeyType = 'deviceBound' }) }
+            if ($Uri -like '*?cursor=fixture') {
+                $page.value[0].id = 'key-2'
+            }
+            else {
+                $page['@odata.nextLink'] = 'https://graph.microsoft.com/v1.0/users/user-1/authentication/fido2Methods?cursor=fixture'
+            }
+            $page
+        }
+        $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
+
+        Assert-EmergencySecurityKeys -Users $users -GroupId 'group-1' | Should -Match '^[a-f0-9]{64}$'
+        Should -Invoke Invoke-MgGraphRequest -Times 2 -Exactly -ParameterFilter { $Method -eq 'GET' }
+    }
+
+    It 'rejects duplicate methods across otherwise valid pages without attempting a write' {
+        Mock Assert-PasskeyPolicyApplicable {
+            [pscustomobject]@{ Policy = [pscustomobject]@{}; Target = [pscustomobject]@{} }
+        }
+        $script:keyPath = 'https://graph.microsoft.com/v1.0/users/user-1/authentication/fido2Methods'
+        Mock Invoke-MgGraphRequest {
+            $page = @{ value = @(@{ id = 'same-key'; passkeyType = 'deviceBound' }) }
+            if ($Uri -eq $script:keyPath) { $page['@odata.nextLink'] = $script:keyPath + '?cursor=fixture' }
+            $page
+        }
+        $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
+
+        { Assert-EmergencySecurityKeys -Users $users -GroupId 'group-1' } |
+            Should -Throw '*duplicate FIDO2 authentication method*'
+        Should -Invoke Invoke-MgGraphRequest -Times 2 -Exactly -ParameterFilter { $Method -eq 'GET' }
+        Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
+    }
+
+    It 'rejects <description> after two apparent keys without requesting an untrusted page or attempting a write' -ForEach @(
+        @{ description = 'a null continuation'; continuation = $null }
+        @{ description = 'a relative continuation'; continuation = '/v1.0/users/user-1/authentication/fido2Methods?cursor=fixture' }
+        @{ description = 'a foreign host'; continuation = 'https://example.invalid/v1.0/users/user-1/authentication/fido2Methods?cursor=fixture' }
+        @{ description = 'a different account'; continuation = 'https://graph.microsoft.com/v1.0/users/user-2/authentication/fido2Methods?cursor=fixture' }
+    ) {
+        Mock Assert-PasskeyPolicyApplicable {
+            [pscustomobject]@{ Policy = [pscustomobject]@{}; Target = [pscustomobject]@{} }
+        }
+        $script:continuation = $continuation
+        Mock Invoke-MgGraphRequest {
+            @{
+                value = @(
+                    @{ id = 'key-1'; passkeyType = 'deviceBound' },
+                    @{ id = 'key-2'; passkeyType = 'deviceBound' }
+                )
+                '@odata.nextLink' = $script:continuation
+            }
+        }
+        $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
+
+        { Assert-EmergencySecurityKeys -Users $users -GroupId 'group-1' } |
+            Should -Throw '*invalid collection continuation*'
+        Should -Invoke Invoke-MgGraphRequest -Times 1 -Exactly -ParameterFilter { $Method -eq 'GET' }
+        Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
+    }
+
+    It 'rejects an incomplete second page in the Workload entry point before group or policy reconciliation' {
+        $workload = $script:bootstrapAst.EndBlock.Statements |
+            Where-Object { $_ -is [System.Management.Automation.Language.IfStatementAst] -and
+                $_.Clauses[0].Item1.Extent.Text -ceq "$('$Phase') -in 'All', 'Workload'" }
+        $workload | Should -Not -BeNullOrEmpty
+        $workloadText = $workload.Clauses[0].Item2.Extent.Text
+        $workloadBody = [scriptblock]::Create($workloadText.Substring(1, $workloadText.Length - 2))
+        $names = @('AZD_MANAGE_EMERGENCY_IDENTITIES','AZD_EMERGENCY_USER1_ID','AZD_EMERGENCY_USER2_ID',
+            'AZD_ENABLE_LIMITED_EMERGENCY_ACCOUNT','AZURE_WORKLOAD_PRINCIPAL_IDS','AZD_DEPLOYMENT_MODE')
+        $old = @{}
+        foreach ($name in $names) { $old[$name] = [Environment]::GetEnvironmentVariable($name) }
+        try {
+            $env:AZD_MANAGE_EMERGENCY_IDENTITIES = 'true'
+            $env:AZD_EMERGENCY_USER1_ID = '11111111-1111-4111-8111-111111111111'
+            $env:AZD_EMERGENCY_USER2_ID = '22222222-2222-4222-8222-222222222222'
+            $env:AZD_ENABLE_LIMITED_EMERGENCY_ACCOUNT = 'false'
+            $env:AZURE_WORKLOAD_PRINCIPAL_IDS = 'fixture-principal'
+            $env:AZD_DEPLOYMENT_MODE = 'function-scheduled'
+            Mock Invoke-Graph {
+                $id = ($Path -split '/')[1].Split('?')[0]
+                [pscustomobject]@{
+                    id = $id; userPrincipalName = "$id@fixture.onmicrosoft.com"; displayName = 'Fixture'
+                    accountEnabled = $true; userType = 'Member'; onPremisesSyncEnabled = $false
+                }
+            } -ParameterFilter { $Method -eq 'GET' }
+            Mock Invoke-Graph { throw 'A Graph write was attempted.' } -ParameterFilter { $Method -ne 'GET' }
+            Mock Resolve-EmergencyGroup { throw 'Group reconciliation was reached.' }
+            Mock Invoke-EmergencyAccessRemediation { throw 'Conditional Access reconciliation was reached.' }
+            Mock Invoke-MgGraphRequest {
+                if (([uri]$Uri).Query -ceq '?cursor=fixture') { return @{ unexpected = 'missing value array' } }
+                @{
+                    value = @(
+                        @{ id = 'key-1'; passkeyType = 'deviceBound' },
+                        @{ id = 'key-2'; passkeyType = 'deviceBound' }
+                    )
+                    '@odata.nextLink' = [string]$Uri + '?cursor=fixture'
+                }
+            }
+
+            { & $workloadBody } | Should -Throw "Microsoft Graph response must contain an array in 'value'."
+            Should -Invoke Resolve-EmergencyGroup -Times 0 -Exactly
+            Should -Invoke Invoke-EmergencyAccessRemediation -Times 0 -Exactly
+            Should -Invoke Invoke-Graph -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
+            Should -Invoke Invoke-MgGraphRequest -Times 2 -Exactly -ParameterFilter { $Method -eq 'GET' }
+        }
+        finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $old[$name]) }
+        }
     }
 
     It 'fails before creating TAPs when tenant policy requires one-time use' {
