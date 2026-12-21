@@ -1,4 +1,5 @@
 BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../scripts/EmergencyAccess.GraphCollections.psm1') -Force
     $bootstrapPath = Join-Path $PSScriptRoot '..\scripts\Bootstrap-Tenant.ps1'
     $tokens = $null
     $parseErrors = $null
@@ -27,6 +28,8 @@ BeforeAll {
         'Set-AzdValue',
         'Clear-AzdValue',
         'Get-GraphCollection',
+        'Ensure-GraphAppRoles',
+        'Ensure-FunctionApiRoleAssignment',
         'Assert-DistinctEmergencyUsers',
         'Confirm-EmergencyGroupAdoption',
         'Test-PasskeyRestrictionAllowsKey',
@@ -46,6 +49,8 @@ AfterAll {
         'Set-AzdValue',
         'Clear-AzdValue',
         'Get-GraphCollection',
+        'Ensure-GraphAppRoles',
+        'Ensure-FunctionApiRoleAssignment',
         'Assert-DistinctEmergencyUsers',
         'Confirm-EmergencyGroupAdoption',
         'Test-PasskeyRestrictionAllowsKey',
@@ -70,6 +75,157 @@ Describe 'Emergency identity bootstrap behavior' {
         $env:AZD_ADOPTED_EMERGENCY_GROUP_MEMBERSHIP_HASH = $null
         $env:AZD_ADOPTED_EMERGENCY_GROUP_ID = $null
         $env:AZD_ENABLE_TAP_POLICY = $null
+        $env:AZD_DEPLOYMENT_MODE = $null
+        $env:AZD_FUNCTION_AUTH_CLIENT_ID = $null
+    }
+
+    It 'treats an empty assignment page as absence in <Mode> mode' -ForEach @(
+        @{ Mode = 'normal'; Strict = $false }
+        @{ Mode = 'strict'; Strict = $true }
+    ) {
+        $env:AZD_DEPLOYMENT_MODE = 'sentinel-function'
+        $env:AZD_FUNCTION_AUTH_CLIENT_ID = 'fixture-app'
+        Mock Invoke-MgGraphRequest {
+            if ($Uri -like '*/appRoleAssignments') { return [pscustomobject]@{ value = @() } }
+            return @{ value = @(@{
+                id = 'fixture-resource'
+                appRoles = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'EmergencyAccess.Remediate') |
+                    ForEach-Object { @{ id = $_; value = $_; allowedMemberTypes = @('Application') } }
+            }) }
+        } -ParameterFilter { $Method -eq 'GET' }
+        Mock Invoke-MgGraphRequest { } -ParameterFilter { $Method -eq 'POST' }
+
+        & {
+            if ($Strict) { Set-StrictMode -Version Latest } else { Set-StrictMode -Off }
+            Ensure-GraphAppRoles -PrincipalId 'fixture-principal'
+            Ensure-FunctionApiRoleAssignment -PrincipalId 'fixture-principal'
+        }
+
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 4 -ParameterFilter { $Method -eq 'POST' }
+    }
+
+    It 'fails closed on a <Shape> assignment page before granting either role set' -ForEach @(
+        @{ Shape = 'missing'; Response = @{} }
+        @{ Shape = 'null'; Response = @{ value = $null } }
+        @{ Shape = 'scalar'; Response = @{ value = @{ appRoleId = 'fixture-role'; resourceId = 'fixture-resource' } } }
+        @{ Shape = 'invalid-row'; Response = @{ value = @(@{ appRoleId = 'fixture-role' }) } }
+    ) {
+        $script:assignmentPage = $Response
+        $env:AZD_DEPLOYMENT_MODE = 'sentinel-function'
+        $env:AZD_FUNCTION_AUTH_CLIENT_ID = 'fixture-app'
+        Mock Invoke-MgGraphRequest {
+            if ($Uri -like '*/appRoleAssignments') { return $script:assignmentPage }
+            return @{ value = @(@{
+                id = 'fixture-resource'
+                appRoles = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'EmergencyAccess.Remediate') |
+                    ForEach-Object { @{ id = $_; value = $_; allowedMemberTypes = @('Application') } }
+            }) }
+        } -ParameterFilter { $Method -eq 'GET' }
+        Mock Invoke-MgGraphRequest { throw 'Unexpected assignment write.' } -ParameterFilter { $Method -eq 'POST' }
+
+        & {
+            Set-StrictMode -Version Latest
+            { Ensure-GraphAppRoles -PrincipalId 'fixture-principal' } | Should -Throw 'Microsoft Graph*'
+            { Ensure-FunctionApiRoleAssignment -PrincipalId 'fixture-principal' } | Should -Throw 'Microsoft Graph*'
+        }
+
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 0 -ParameterFilter { $Method -eq 'POST' }
+    }
+
+    It 'does not attempt a role grant after Graph denies assignment read access' {
+        Mock Invoke-MgGraphRequest {
+            if ($Uri -like '*/appRoleAssignments') { throw 'HTTP 403 fixture assignment read denied' }
+            return @{ value = @(@{
+                id = 'fixture-resource'
+                appRoles = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All') |
+                    ForEach-Object { @{ id = $_; value = $_; allowedMemberTypes = @('Application') } }
+            }) }
+        } -ParameterFilter { $Method -eq 'GET' }
+        Mock Invoke-MgGraphRequest { throw 'Unexpected assignment write.' } -ParameterFilter { $Method -eq 'POST' }
+
+        & {
+            Set-StrictMode -Version Latest
+            { Ensure-GraphAppRoles -PrincipalId 'fixture-principal' } | Should -Throw '*403 fixture assignment read denied*'
+        }
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 0 -ParameterFilter { $Method -eq 'POST' }
+    }
+
+    It 'validates an empty Graph page, follows its next link, and rejects an invalid continuation' {
+        Mock Invoke-MgGraphRequest {
+            if ($Uri -like '*skiptoken*') { return [pscustomobject]@{ value = @(@{ id = 'fixture-member' }) } }
+            return [pscustomobject]@{
+                value = @()
+                '@odata.nextLink' = 'https://graph.microsoft.com/v1.0/groups/fixture/members?$skiptoken=fixture'
+            }
+        }
+        & {
+            Set-StrictMode -Version Latest
+            @(Get-GraphCollection 'groups/fixture/members').Count | Should -Be 1
+        }
+        Mock Invoke-MgGraphRequest { @{ value = @(); '@odata.nextLink' = 'https://example.invalid/v1.0/groups/fixture/members' } }
+        { Get-GraphCollection 'groups/fixture/members' } | Should -Throw '*invalid collection continuation*'
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 0 -ParameterFilter { $Uri -like '*example.invalid*' }
+    }
+
+    It 'distinguishes an empty group and an empty passkey exclusion list under inherited strict mode' {
+        Mock Invoke-MgGraphRequest { [pscustomobject]@{ value = @() } }
+        Mock Invoke-Graph { @{ state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() } }
+        Mock Set-AzdValue
+        $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'fixture@example.invalid'; displayName = 'Fixture' })
+        $group = [pscustomobject]@{ id = 'group-1'; displayName = 'Fixture group' }
+
+        & {
+            Set-StrictMode -Version Latest
+            { Confirm-EmergencyGroupAdoption -Group $group -Users $users -RequireSelectedMembers } |
+                Should -Throw '*does not contain selected emergency user*'
+            Confirm-EmergencyGroupAdoption -Group $group -Users $users -IncludeMissingSelectedMembers
+            (Assert-PasskeyPolicyApplicable -GroupId $group.id -Users $users).Target.id | Should -Be 'all_users'
+        }
+        Should -Invoke Set-AzdValue -Exactly -Times 1 -ParameterFilter {
+            $Name -eq 'AZD_EMERGENCY_GROUP_MEMBER_COUNT' -and $Value -eq '1'
+        }
+    }
+
+    It 'distinguishes empty TAP targets from malformed data and denied policy writes' -ForEach @(
+        @{ Name = 'empty'; Targets = @(); Denied = $false; Expected = ''; PatchCount = 1 }
+        @{ Name = 'already configured'; Targets = @(@{ id = 'group-1' }); Denied = $false; Expected = ''; PatchCount = 0 }
+        @{ Name = 'malformed'; Targets = $null; Denied = $false; Expected = '*must contain an array*'; PatchCount = 0 }
+        @{ Name = 'denied'; Targets = @(); Denied = $true; Expected = '*403*'; PatchCount = 1 }
+    ) {
+        $script:tapTargets = $Targets
+        $script:tapDenied = $Denied
+        Mock Assert-PasskeyPolicyApplicable
+        Mock Assert-EmergencySecurityKeys { 'verified-fixture' }
+        Mock Test-Interactive { $true }
+        Mock Read-Host
+        Mock Write-Host
+        Mock Invoke-Graph {
+            switch ($Method) {
+                'GET' {
+                    return @{ state = 'enabled'; includeTargets = $script:tapTargets; isUsableOnce = $false
+                        minimumLifetimeInMinutes = 10; maximumLifetimeInMinutes = 480 }
+                }
+                'PATCH' {
+                    if ($script:tapDenied) { throw 'HTTP 403 fixture denied' }
+                    $Body.ContainsKey('state') | Should -BeFalse
+                    $script:tapTargets = $Body.includeTargets
+                }
+                'POST' { return @{ id = 'fixture-method'; temporaryAccessPass = 'fixture-only' } }
+            }
+        }
+        $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'fixture@example.invalid' })
+        & {
+            Set-StrictMode -Version Latest
+            if ($Expected) {
+                { Invoke-TapOnboarding -GroupId 'group-1' -Users $users } | Should -Throw $Expected
+            } else {
+                Invoke-TapOnboarding -GroupId 'group-1' -Users $users | Should -Be 'verified-fixture'
+            }
+        }
+        Should -Invoke Invoke-Graph -Exactly -Times $PatchCount -ParameterFilter { $Method -eq 'PATCH' }
+        $expectedCreates = if ($Expected) { 0 } else { 1 }
+        Should -Invoke Invoke-Graph -Exactly -Times $expectedCreates -ParameterFilter { $Method -eq 'POST' }
+        Should -Invoke Invoke-Graph -Exactly -Times $expectedCreates -ParameterFilter { $Method -eq 'DELETE' }
     }
 
     It 'rejects duplicate resolved emergency users' {

@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot\Cleanup.Guards.psm1" -Force
 Import-Module "$PSScriptRoot\Tenant.Guards.psm1" -Force
 Import-Module "$PSScriptRoot\EmergencyAccess.GraphAuthentication.psm1" -Force
+Import-Module "$PSScriptRoot\EmergencyAccess.GraphCollections.psm1" -Force
 Import-Module "$PSScriptRoot\..\src\functions\shared\EmergencyAccess.Remediation.psm1" -Force
 Assert-AzdTenantContext
 if (-not $DeleteObjectsCreatedByThisEnvironment) {
@@ -195,25 +196,30 @@ function Remove-TapGroupReference {
 
     $path = 'https://graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass'
     $configuration = Invoke-CleanupGraphRequest -Method GET -Uri $path
-    $removedTarget = @($configuration.includeTargets) | Where-Object { $_.id -eq $GroupId } | Select-Object -First 1
+    $targets = @(Get-EmergencyAccessGraphRows $configuration 'includeTargets' -UniqueId)
+    $removedTarget = $targets | Where-Object { $_.id -eq $GroupId } | Select-Object -First 1
     if (-not $removedTarget) {
         return
     }
     if ('Policy.ReadWrite.AuthenticationMethod' -notin $context.Scopes) {
         throw 'The owned emergency group is still targeted by the Temporary Access Pass policy, but the proven Microsoft Graph context lacks Policy.ReadWrite.AuthenticationMethod. Refresh the normal cached/browser context, then retry cleanup.'
     }
-    $remainingTargets = @($configuration.includeTargets) | Where-Object { $_.id -ne $GroupId }
+    # PATCH replaces the collection. A last-target removal must send [].
+    $remainingTargets = @($targets | Where-Object { $_.id -ne $GroupId })
     # Record intent before PATCH so an ambiguous transport failure is also rolled back.
     $ChangedTargets.Add($removedTarget)
     $body = @{
         '@odata.type' = '#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration'
-        state = $configuration.state
         includeTargets = $remainingTargets
     } | ConvertTo-Json -Depth 8 -Compress
     Invoke-CleanupGraphRequest -Method PATCH -Uri $path -Body $body | Out-Null
     $verifiedConfiguration = Invoke-CleanupGraphRequest -Method GET -Uri $path
-    if ($GroupId -in @($verifiedConfiguration.includeTargets.id)) {
+    $verifiedIds = @(Get-EmergencyAccessGraphRows $verifiedConfiguration 'includeTargets' -UniqueId | ForEach-Object { $_.id })
+    if ($GroupId -in $verifiedIds) {
         throw 'The Temporary Access Pass policy still contains the emergency group after cleanup PATCH.'
+    }
+    if (@($remainingTargets | Where-Object { $_.id -notin $verifiedIds }).Count -gt 0) {
+        throw 'The Temporary Access Pass policy lost another target after cleanup PATCH.'
     }
 }
 
@@ -221,19 +227,31 @@ function Restore-TapGroupReference {
     param([Parameter(Mandatory)][object] $Target)
 
     $path = 'https://graph.microsoft.com/v1.0/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass'
+    $targetId = Get-EmergencyAccessGraphField $Target 'id'
+    if ($targetId -isnot [string] -or [string]::IsNullOrWhiteSpace($targetId)) {
+        throw 'The recorded Temporary Access Pass rollback target has no valid ID.'
+    }
     $configuration = Invoke-CleanupGraphRequest -Method GET -Uri $path
-    if ([string]$Target.id -in @($configuration.includeTargets.id)) {
+    $targets = @(Get-EmergencyAccessGraphRows $configuration 'includeTargets' -UniqueId)
+    $targetIds = @($targets | ForEach-Object { $_.id })
+    if ($targetId -in $targetIds) {
         return
+    }
+    if ('Policy.ReadWrite.AuthenticationMethod' -notin $context.Scopes) {
+        throw 'The proven Microsoft Graph context lacks Policy.ReadWrite.AuthenticationMethod required to restore the Temporary Access Pass target.'
     }
     $body = @{
         '@odata.type' = '#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration'
-        state = $configuration.state
-        includeTargets = @(@($configuration.includeTargets) + $Target)
+        includeTargets = @($targets + $Target)
     } | ConvertTo-Json -Depth 8 -Compress
     Invoke-CleanupGraphRequest -Method PATCH -Uri $path -Body $body | Out-Null
     $verifiedConfiguration = Invoke-CleanupGraphRequest -Method GET -Uri $path
-    if ([string]$Target.id -notin @($verifiedConfiguration.includeTargets.id)) {
+    $verifiedIds = @(Get-EmergencyAccessGraphRows $verifiedConfiguration 'includeTargets' -UniqueId | ForEach-Object { $_.id })
+    if ($targetId -notin $verifiedIds) {
         throw 'The Temporary Access Pass policy did not contain the emergency group after rollback PATCH.'
+    }
+    if (@($targetIds | Where-Object { $_ -notin $verifiedIds }).Count -gt 0) {
+        throw 'The Temporary Access Pass policy lost another target after rollback PATCH.'
     }
 }
 

@@ -194,7 +194,8 @@ Describe 'Lifecycle security wiring' {
     It 'merges the emergency group into the existing TAP targets' {
         $bootstrap | Should -Match "Invoke-Graph GET 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass'"
         $bootstrap | Should -Not -Match "authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass' -Beta"
-        $bootstrap | Should -Match '\$includeTargets = @\(\$currentTap.includeTargets\)'
+        $bootstrap | Should -Match '\$includeTargets = @\(Get-EmergencyAccessGraphRows \$currentTap ''includeTargets'' -UniqueId\)'
+        $bootstrap | Should -Match '\$body.includeTargets = @\(\$includeTargets \+'
         $bootstrap | Should -Not -Match 'defaultLifetimeInMinutes = 120'
         $bootstrap | Should -Not -Match 'Enable Temporary Access Pass and create reusable 2-hour TAPs'
         $bootstrap | Should -Match 'lifetimeInMinutes = 60'

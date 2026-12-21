@@ -74,6 +74,7 @@ Describe 'Runtime and teardown closeout guards' {
 
 Describe 'Tenant cleanup behavior' {
     BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot '../scripts/EmergencyAccess.GraphCollections.psm1') -Force
         $tokens = $null
         $parseErrors = $null
         $cleanupAst = [Management.Automation.Language.Parser]::ParseFile(
@@ -164,6 +165,92 @@ Describe 'Tenant cleanup behavior' {
         $groupId | Should -BeIn @($script:tapTargets.id)
         $otherGroupId | Should -BeIn @($script:tapTargets.id)
         Remove-Variable context -Scope Global -ErrorAction SilentlyContinue
+    }
+
+    It 'serializes last-target cleanup as [] and rolls back from fresh targets in <Mode> mode' -ForEach @(
+        @{ Mode = 'normal'; Strict = $false }
+        @{ Mode = 'strict'; Strict = $true }
+    ) {
+        $context = @{ Scopes = @('Policy.ReadWrite.AuthenticationMethod') }
+        $groupId = 'owned-group'
+        $removed = @{ id = $groupId; targetType = 'group'; isRegistrationRequired = $false }
+        $script:targets = @($removed)
+        $script:requests = [Collections.Generic.List[string]]::new()
+        Mock Invoke-CleanupGraphRequest {
+            if ($Method -eq 'GET') { return @{ state = 'enabled'; includeTargets = $script:targets } }
+            $script:requests.Add($Body)
+            $script:targets = ($Body | ConvertFrom-Json -AsHashtable).includeTargets
+        }
+        $changed = [Collections.Generic.List[object]]::new()
+        & {
+            if ($Strict) { Set-StrictMode -Version Latest } else { Set-StrictMode -Off }
+            Remove-TapGroupReference -GroupId $groupId -ChangedTargets $changed
+            $script:targets = @(@{ id = 'concurrent-group'; targetType = 'group'; isRegistrationRequired = $true })
+            Restore-TapGroupReference -Target $changed[0]
+            Restore-TapGroupReference -Target $changed[0]
+        }
+        $script:requests.Count | Should -Be 2
+        $script:requests[0] | Should -Match '"includeTargets":\[\]'
+        $script:requests[0] | Should -Not -Match '"state"'
+        $script:requests[1] | Should -Not -Match '"state"'
+        $script:targets[0].id | Should -Be 'concurrent-group'
+        $script:targets[0].isRegistrationRequired | Should -BeTrue
+        $script:targets[1].id | Should -Be $groupId
+        $changed.Count | Should -Be 1
+    }
+
+    It 'rejects <Name> before recording intent or requesting a TAP write' -ForEach @(
+        @{ Name = 'missing includeTargets'; Configuration = @{}; ErrorText = '*must contain an array*' }
+        @{ Name = 'null includeTargets'; Configuration = @{ includeTargets = $null }; ErrorText = '*must contain an array*' }
+        @{ Name = 'malformed target'; Configuration = @{ includeTargets = @(@{ id = @('owned-group') }) }; ErrorText = '*without a valid*' }
+        @{ Name = 'duplicate targets'; Configuration = @{ includeTargets = @(@{ id = 'owned-group' }, @{ id = 'OWNED-GROUP' }) }; ErrorText = '*duplicate target IDs*' }
+        @{ Name = 'missing write permission'; Configuration = @{ includeTargets = @(@{ id = 'owned-group' }) }; ErrorText = '*lacks Policy.ReadWrite.AuthenticationMethod*' }
+    ) {
+        $context = @{ Scopes = @('Policy.Read.AuthenticationMethod') }
+        $script:configuration = $Configuration
+        Mock Invoke-CleanupGraphRequest { $script:configuration } -ParameterFilter { $Method -eq 'GET' }
+        Mock Invoke-CleanupGraphRequest { throw 'Unexpected write.' } -ParameterFilter { $Method -eq 'PATCH' }
+        $changed = [Collections.Generic.List[object]]::new()
+        & {
+            Set-StrictMode -Version Latest
+            { Remove-TapGroupReference -GroupId 'owned-group' -ChangedTargets $changed } | Should -Throw $ErrorText
+        }
+        $changed.Count | Should -Be 0
+        Should -Invoke Invoke-CleanupGraphRequest -Exactly -Times 0 -ParameterFilter { $Method -eq 'PATCH' }
+    }
+
+    It 'keeps rollback intent when removal succeeds but the response fails' {
+        $context = @{ Scopes = @('Policy.ReadWrite.AuthenticationMethod') }
+        $script:targets = @(@{ id = 'owned-group'; targetType = 'group'; isRegistrationRequired = $false })
+        $script:patchCount = 0
+        Mock Invoke-CleanupGraphRequest {
+            if ($Method -eq 'GET') { return @{ includeTargets = $script:targets } }
+            $changed.Count | Should -Be 1
+            $script:targets = ($Body | ConvertFrom-Json -AsHashtable).includeTargets
+            if (++$script:patchCount -eq 1) { throw 'Fixture transport failure after PATCH.' }
+        }
+        $changed = [Collections.Generic.List[object]]::new()
+        & {
+            Set-StrictMode -Version Latest
+            { Remove-TapGroupReference -GroupId 'owned-group' -ChangedTargets $changed } | Should -Throw '*transport failure*'
+            Restore-TapGroupReference -Target $changed[0]
+        }
+        $script:targets[0].id | Should -Be 'owned-group'
+        $script:patchCount | Should -Be 2
+    }
+
+    It 'makes no changes for an empty target list and requires write permission before rollback' {
+        $context = @{ Scopes = @('Policy.Read.AuthenticationMethod') }
+        Mock Invoke-CleanupGraphRequest { @{ includeTargets = @() } } -ParameterFilter { $Method -eq 'GET' }
+        Mock Invoke-CleanupGraphRequest { throw 'Unexpected write.' } -ParameterFilter { $Method -eq 'PATCH' }
+        $changed = [Collections.Generic.List[object]]::new()
+        & {
+            Set-StrictMode -Version Latest
+            Remove-TapGroupReference -GroupId 'owned-group' -ChangedTargets $changed
+            { Restore-TapGroupReference -Target @{ id = 'owned-group' } } | Should -Throw '*lacks Policy.ReadWrite.AuthenticationMethod*'
+        }
+        $changed.Count | Should -Be 0
+        Should -Invoke Invoke-CleanupGraphRequest -Exactly -Times 0 -ParameterFilter { $Method -eq 'PATCH' }
     }
 
     It 'retries only transient cleanup responses with bounded backoff' {
