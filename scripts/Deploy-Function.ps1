@@ -34,6 +34,21 @@ try {
         [IO.Compression.CompressionLevel]::Optimal,
         $false
     )
+    if ($IsLinux -or $IsMacOS) {
+        # Flex mounts the ZIP under a different identity. Keep staging private.
+        $archive = [IO.Compression.ZipFile]::Open($packagePath, [IO.Compression.ZipArchiveMode]::Update)
+        try {
+            foreach ($entry in $archive.Entries) {
+                $mode = $entry.ExternalAttributes -shr 16
+                $permissions = [IO.UnixFileMode]'GroupRead,OtherRead'
+                if ($entry.FullName.EndsWith('/') -or ($mode -band [int][IO.UnixFileMode]::UserExecute)) {
+                    $permissions = $permissions -bor [IO.UnixFileMode]'GroupExecute,OtherExecute'
+                }
+                $entry.ExternalAttributes = $entry.ExternalAttributes -bor ([int]$permissions -shl 16)
+            }
+        }
+        finally { $archive.Dispose() }
+    }
     & az functionapp deployment source config-zip `
         --subscription $env:AZURE_SUBSCRIPTION_ID `
         --resource-group $env:AZURE_RESOURCE_GROUP `

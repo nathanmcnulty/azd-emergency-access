@@ -64,4 +64,66 @@ Describe 'Function deployment staging' {
         $stagedPackageRoot = Get-Content -LiteralPath (Join-Path $TestDrive 'staged-package-path.txt')
         Test-Path -LiteralPath $stagedPackageRoot | Should -BeFalse
     }
+
+    It 'submits a readable Function ZIP without changing staged source files in <mode>' -ForEach @(
+        @{ mode = 'function-scheduled'; trigger = 'TimerRemediation'; excluded = 'HttpRemediation' }
+        @{ mode = 'sentinel-function'; trigger = 'HttpRemediation'; excluded = 'TimerRemediation' }
+    ) {
+        $env:AZD_DEPLOYMENT_MODE = $mode
+        Mock Save-Module {
+            $moduleDirectory = Join-Path $Path "$Name/$RequiredVersion"
+            $null = [IO.Directory]::CreateDirectory($moduleDirectory)
+            [IO.File]::WriteAllText((Join-Path $moduleDirectory "$Name.psd1"), '@{}')
+            $executable = Join-Path $moduleDirectory 'fixture.sh'
+            [IO.File]::WriteAllText($executable, '# synthetic')
+            $staging = Split-Path -Parent $Path
+            $emptyDirectory = [IO.Directory]::CreateDirectory((Join-Path $staging 'empty-fixture'))
+            if ($IsLinux -or $IsMacOS) {
+                [IO.File]::SetUnixFileMode($executable, [IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+                [IO.File]::SetUnixFileMode((Join-Path $staging 'host.json'), [IO.UnixFileMode]'UserRead,UserWrite')
+                [IO.File]::SetUnixFileMode($emptyDirectory.FullName, [IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+            }
+        }
+
+        function az {
+            $archivePath = $args[([array]::IndexOf($args, '--src') + 1)]
+            $staging = Join-Path (Split-Path -Parent $archivePath) 'content'
+            if ($IsLinux -or $IsMacOS) {
+                [IO.File]::GetUnixFileMode((Join-Path $staging 'host.json')) |
+                    Should -Be ([IO.UnixFileMode]'UserRead,UserWrite')
+                [IO.File]::GetUnixFileMode((Join-Path $staging 'empty-fixture')) |
+                    Should -Be ([IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+            }
+            $readMode = [int][IO.UnixFileMode]'GroupRead,OtherRead'
+            $executeMode = [int][IO.UnixFileMode]'GroupExecute,OtherExecute'
+            $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+            try {
+                $archive.GetEntry("$trigger/function.json") | Should -Not -BeNullOrEmpty
+                $archive.GetEntry("$excluded/function.json") | Should -BeNullOrEmpty
+                $archive.GetEntry('empty-fixture/') | Should -Not -BeNullOrEmpty
+                foreach ($entry in $archive.Entries) {
+                    if ($IsLinux -or $IsMacOS) {
+                        $permissions = $entry.ExternalAttributes -shr 16
+                        ($permissions -band $readMode) | Should -Be $readMode
+                        if ($entry.FullName.EndsWith('/') -or $entry.Name -eq 'fixture.sh') {
+                            ($permissions -band $executeMode) | Should -Be $executeMode
+                        }
+                    }
+                    if (-not $entry.FullName.EndsWith('/')) {
+                        $stagedHash = (Get-FileHash -LiteralPath (Join-Path $staging $entry.FullName)).Hash
+                        $stream = $entry.Open()
+                        try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) | Should -Be $stagedHash }
+                        finally { $stream.Dispose() }
+                    }
+                }
+            }
+            finally { $archive.Dispose() }
+            Set-Content -LiteralPath (Join-Path $TestDrive 'submitted-archive.txt') -Value $archivePath
+            Set-Variable -Name LASTEXITCODE -Value 0 -Scope 1
+        }
+
+        & "$PSScriptRoot/../scripts/Deploy-Function.ps1"
+        $submittedArchive = Get-Content -LiteralPath (Join-Path $TestDrive 'submitted-archive.txt')
+        Test-Path -LiteralPath (Split-Path -Parent $submittedArchive) | Should -BeFalse
+    }
 }
