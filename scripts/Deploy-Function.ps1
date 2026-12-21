@@ -16,17 +16,18 @@ $sourcePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\src\functions'
 $tempPath = Join-Path ([IO.Path]::GetTempPath()) "azd-emergency-access-$([guid]::NewGuid())"
 $stagingPath = Join-Path $tempPath 'content'
 $packagePath = Join-Path $tempPath 'function.zip'
-New-FunctionPackage -SourcePath $sourcePath -Mode $env:AZD_DEPLOYMENT_MODE `
-    -DestinationPath $stagingPath | Out-Null
-
-$modulesPath = Join-Path $stagingPath 'Modules'
-Save-Module -Name Microsoft.Graph.Authentication -Path $modulesPath `
-    -RequiredVersion '2.32.0' -Repository PSGallery -Force -ErrorAction Stop
-if (-not (Test-Path -LiteralPath (Join-Path $modulesPath 'Microsoft.Graph.Authentication\2.32.0\Microsoft.Graph.Authentication.psd1'))) {
-    throw 'Microsoft.Graph.Authentication was not included in the Function deployment package.'
-}
-
 try {
+    New-FunctionPackage -SourcePath $sourcePath -Mode $env:AZD_DEPLOYMENT_MODE `
+        -DestinationPath $stagingPath | Out-Null
+
+    $modulesPath = Join-Path $stagingPath 'Modules'
+    [void](New-Item -ItemType Directory -Path $modulesPath)
+    Save-Module -Name Microsoft.Graph.Authentication -Path $modulesPath `
+        -RequiredVersion '2.32.0' -Repository PSGallery -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath (Join-Path $modulesPath 'Microsoft.Graph.Authentication\2.32.0\Microsoft.Graph.Authentication.psd1'))) {
+        throw 'Microsoft.Graph.Authentication was not included in the Function deployment package.'
+    }
+
     [IO.Compression.ZipFile]::CreateFromDirectory(
         $stagingPath,
         $packagePath,
