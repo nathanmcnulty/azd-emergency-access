@@ -89,30 +89,26 @@ function Invoke-EmergencyAccessRemediation {
         }
     }
 
-    $policies = if ($CAPolicyId) {
-        @(
+    $policies = @(
+        if ($CAPolicyId) {
             Invoke-ConditionalAccessGraphRequest -Method GET `
                 -Uri "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/$CAPolicyId"
-        )
-    }
-    else {
-        $allPolicies = [System.Collections.Generic.List[object]]::new()
-        $nextLink = 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies'
-        while ($nextLink) {
-            $page = Invoke-ConditionalAccessGraphRequest -Method GET -Uri $nextLink
-            foreach ($policy in @($page.value)) {
-                $allPolicies.Add($policy)
-            }
-            $nextLink = if ($page -is [Collections.IDictionary]) {
-                [string]$page['@odata.nextLink']
-            }
-            else {
-                $nextLinkProperty = $page.PSObject.Properties['@odata.nextLink']
-                if ($nextLinkProperty) { [string]$nextLinkProperty.Value } else { '' }
+        }
+        else {
+            $nextLink = 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies'
+            while ($nextLink) {
+                $page = Invoke-ConditionalAccessGraphRequest -Method GET -Uri $nextLink
+                $page.value
+                $nextLink = if ($page -is [Collections.IDictionary]) {
+                    [string]$page['@odata.nextLink']
+                }
+                else {
+                    $nextLinkProperty = $page.PSObject.Properties['@odata.nextLink']
+                    if ($nextLinkProperty) { [string]$nextLinkProperty.Value } else { '' }
+                }
             }
         }
-        @($allPolicies)
-    }
+    )
 
     $updated = [System.Collections.Generic.List[string]]::new()
     $unchanged = [System.Collections.Generic.List[string]]::new()

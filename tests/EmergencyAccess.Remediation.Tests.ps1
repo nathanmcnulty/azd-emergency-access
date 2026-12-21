@@ -49,6 +49,7 @@ Describe 'Invoke-EmergencyAccessRemediation' {
         $result = Invoke-EmergencyAccessRemediation -EmergencyAccountsGroupObjectId $groupId `
             -SkipManagedIdentityConnection
 
+        $result.policiesEvaluated | Should -Be 1
         $result.policiesUpdated | Should -Be 1
         Should -Invoke Invoke-MgGraphRequest -ModuleName EmergencyAccess.Remediation -Times 1 `
             -ParameterFilter { $Method -eq 'PATCH' -and $Body -match $groupId }
@@ -117,6 +118,15 @@ Describe 'Invoke-EmergencyAccessRemediation' {
         $result.policiesAlreadyExcluded | Should -Be 1
     }
 
+    It 'reports zero evaluated policies for an empty scheduled scan' {
+        $result = Invoke-EmergencyAccessRemediation -EmergencyAccountsGroupObjectId $groupId `
+            -SkipManagedIdentityConnection
+
+        $result.policiesEvaluated | Should -Be 0
+        Should -Invoke Invoke-MgGraphRequest -ModuleName EmergencyAccess.Remediation -Times 0 `
+            -ParameterFilter { $Method -eq 'PATCH' }
+    }
+
     It 'follows every Graph page in scheduled mode' {
         Mock Invoke-MgGraphRequest -ModuleName EmergencyAccess.Remediation -ParameterFilter {
             $Method -eq 'GET' -and $Uri.ToString().EndsWith('/policies')
@@ -158,6 +168,7 @@ Describe 'Invoke-EmergencyAccessRemediation' {
             -CAPolicyId $policy1 -SkipManagedIdentityConnection
 
         $result.mode | Should -Be targeted
+        $result.policiesEvaluated | Should -Be 1
         Should -Invoke Invoke-MgGraphRequest -ModuleName EmergencyAccess.Remediation -Times 3 `
             -ParameterFilter { $Method -eq 'GET' -and $Uri.ToString().EndsWith($policy1) }
     }
