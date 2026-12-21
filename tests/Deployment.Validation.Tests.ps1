@@ -211,6 +211,8 @@ Describe 'Portfolio deployment validation' {
             $outcomes.Count | Should -Be 1
             $outcomes[0].PSTypeNames | Should -Contain 'Azd.Validation.CheckOutcome'
             $outcomes[0].status | Should -Be 'pass'
+            $outcomes[0].evidence.recipientReceiptVerified | Should -BeFalse
+            $outcomes[0].summary | Should -Match 'Confirm receipt independently'
             @($outcomes[0].evidence.verifiedActionNames) |
                 Should -Be @('Post_message_to_Teams_channel', 'Send_incident_email')
             Should -Invoke Invoke-EmergencySentinelNotificationDelivery -Times 1 -Exactly

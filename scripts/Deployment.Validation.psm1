@@ -407,7 +407,7 @@ function Get-ProjectValidationDefinition {
         }
 
     New-AzdValidationCheckDefinition -Id 'delivery.sentinel-notification' -Phase delivery `
-        -Title 'Sentinel notification reaches its configured destination' `
+        -Title 'Sentinel notification playbook completes its configured actions' `
         -Summary 'A labeled Sentinel incident payload produced a successful notification playbook run.' `
         -SideEffect syntheticDelivery -DependsOn 'configuration.sentinel-resources' `
         -Remediation 'Inspect the Sentinel playbook connection, run history, and final Teams or email destination.' `
@@ -418,13 +418,16 @@ function Get-ProjectValidationDefinition {
             try {
                 $verifiedActions = @(Invoke-EmergencySentinelNotificationDelivery `
                         -PlaybookResourceId $env:AZURE_SENTINEL_ACTIVITY_PLAYBOOK_RESOURCE_ID)
-                New-AzdCheckOutcome -Summary 'The Sentinel notification playbook completed every configured delivery action.' `
-                    -Evidence @{ verifiedActionNames = $verifiedActions }
+                New-AzdCheckOutcome -Summary 'The Sentinel playbook reported its configured notification actions succeeded. Confirm receipt independently with the intended recipient.' `
+                    -Evidence @{
+                        verifiedActionNames = $verifiedActions
+                        recipientReceiptVerified = $false
+                    }
             }
             catch {
                 New-AzdCheckFailure -Code 'delivery.sentinelNotificationFailed' `
                     -Summary 'The Sentinel notification delivery test failed.' `
-                    -Expected 'A successful Logic App run and final destination delivery.' `
+                    -Expected 'A successful Logic App run with the configured notification actions recorded as succeeded.' `
                     -Remediation 'Inspect the playbook connection, run history, and final Teams or email destination.'
             }
         }

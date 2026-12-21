@@ -206,6 +206,15 @@ function Get-GraphCollection {
             $items.Add($item)
         }
         $nextLink = Get-EmergencyAccessGraphField $page '@odata.nextLink'
+        $hasContinuation = if ($page -is [Collections.IDictionary]) {
+            $page.Keys -contains '@odata.nextLink'
+        }
+        else {
+            $null -ne $page.PSObject.Properties['@odata.nextLink']
+        }
+        if ($hasContinuation -and $null -eq $nextLink) {
+            throw 'Microsoft Graph returned an invalid collection continuation.'
+        }
     }
     return @($items)
 }
@@ -767,6 +776,19 @@ function Invoke-TapOnboarding {
     }
 }
 
+function Get-EmergencySecurityKeyInventory {
+    param([Parameter(Mandatory)][string] $UserId)
+
+    $methods = @(Get-GraphCollection "users/$UserId/authentication/fido2Methods")
+    $methodIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($method in $methods) {
+        if (-not $methodIds.Add($method.id)) {
+            throw 'Microsoft Graph returned a duplicate FIDO2 authentication method for an emergency account.'
+        }
+    }
+    return $methods
+}
+
 function Assert-EmergencySecurityKeys {
     param(
         [Parameter(Mandatory)][object[]] $Users,
@@ -790,8 +812,8 @@ function Assert-EmergencySecurityKeys {
     $fingerprintEntries = [Collections.Generic.List[string]]::new()
 
     foreach ($user in $Users) {
-        $methods = Invoke-Graph GET "users/$($user.id)/authentication/fido2Methods"
-        $securityKeys = @($methods.value | Where-Object { $_.passkeyType -eq 'deviceBound' })
+        $methods = @(Get-EmergencySecurityKeyInventory -UserId $user.id)
+        $securityKeys = @($methods | Where-Object { $_.passkeyType -eq 'deviceBound' })
         $allowedKeys = if ($profiles.Count -gt 0) {
             @($securityKeys | Where-Object {
                 $key = $_
@@ -890,6 +912,11 @@ if ($Phase -in 'All', 'Workload') {
         }
         $users = @($users | ForEach-Object { Assert-EmergencyUserSuitable -User $_ })
         Assert-DistinctEmergencyUsers -Users $users
+        # Validate the inventory before any workload reconciliation. An empty inventory
+        # can be valid before TAP enrollment. The post-enrollment gate reads it again.
+        foreach ($user in $users) {
+            Get-EmergencySecurityKeyInventory -UserId $user.id | Out-Null
+        }
         $group = Resolve-EmergencyGroup -Users $users
         Confirm-EmergencyGroupAdoption -Group $group -Users $users -RequireSelectedMembers
     }
