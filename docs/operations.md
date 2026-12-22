@@ -33,6 +33,41 @@ az bicep build --file ./infra/main.bicep
 git diff --exit-code -- ./infra/main.json
 ```
 
+## Plan an onboarding and recovery drill
+
+For a tabletop review, run `./scripts/Test-Deployment.ps1 -Plan` and record the
+intended tenant, disposable accounts and group, available recovery device and
+keys, and the exact recovery action and cleanup boundary. The plan exercises
+validation intent only. It cannot establish that a key works or that emergency
+administration is usable.
+
+For a separately approved native drill, use the maintained
+[onboarding and physical-key checks](identity-and-authentication.md#tap-and-passkeys).
+Confirm the exact accounts and group, both independently usable keys per managed
+account, and the roles and exclusions needed for the intended recovery. Use the
+existing authorized administrator for the drill. Independence means the
+emergency account, keys, and recovery device work without relying on the normal
+admin account, its current session, or its authentication dependencies. The
+same authorized person may onboard and exercise the emergency access path.
+Follow the existing secure-storage and authorized-custody procedures for the
+keys. [Microsoft Entra emergency access guidance](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/security-emergency-access)
+
+Record a fresh emergency-account sign-in with the existing approved recovery
+setup and an exact administrative read suitable for the recovery scenario. A
+read demonstrates access only. If a drill is approved to test restoration of
+an owned disposable object, record its baseline, the scoped restoration,
+its readback, and cleanup. Stop at the separately approved boundary and leave
+standing tenant policies alone. Record opaque target and operation references,
+timestamps, and outcomes. Keep credentials and recovery material out of the
+receipt.
+
+Track alert delivery separately. The named recipient confirms whether the
+fired alert reached the approved route. Record registration, action invocation,
+mail receipt, and quarantine as distinct outcomes. The delivery recipient has
+no role in the recovery path unless they already hold its authorized access.
+A completed synthetic route test can be retained as route evidence without
+resending the alert during an offline review.
+
 ## Common problems
 
 - **A prerequisite command is missing:** install the tool named by the error and rerun `azd up`; the deployment is idempotent.
