@@ -192,6 +192,9 @@ function Get-GraphCollection {
     $initialUri = [uri]"$graphRoot/v1.0/$($Path.TrimStart('/'))"
     $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $nextLink = $initialUri.AbsoluteUri
+    $jsonOptions = [System.Text.Json.JsonDocumentOptions]::new()
+    $jsonOptions.AllowDuplicateProperties = $false
+    $jsonOptions.MaxDepth = 1024
     while ($null -ne $nextLink) {
         $pageUri = $null
         if ($nextLink -isnot [string] -or
@@ -201,19 +204,39 @@ function Get-GraphCollection {
             -not $visited.Add($pageUri.AbsoluteUri)) {
             throw 'Microsoft Graph returned an invalid collection continuation.'
         }
-        $page = Invoke-MgGraphRequest -Method GET -Uri $pageUri.AbsoluteUri -ContentType 'application/json' -ErrorAction Stop
+        # Validate the raw payload before PowerShell projects it into an object.
+        $json = Invoke-MgGraphRequest -Method GET -Uri $pageUri.AbsoluteUri -ContentType 'application/json' -OutputType Json -ErrorAction Stop
+        if ($json -isnot [string] -or [string]::IsNullOrWhiteSpace($json)) {
+            throw 'Microsoft Graph returned invalid collection JSON.'
+        }
+        try {
+            $document = [System.Text.Json.JsonDocument]::Parse($json, $jsonOptions)
+            try {
+                if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+                    throw 'Expected a JSON object.'
+                }
+                $page = ConvertFrom-Json -InputObject $json -Depth $jsonOptions.MaxDepth -ErrorAction Stop
+            }
+            finally {
+                $document.Dispose()
+            }
+        }
+        catch {
+            throw 'Microsoft Graph returned invalid collection JSON.'
+        }
+        if ($null -ne $page.PSObject.Properties['error']) {
+            throw 'Microsoft Graph returned a collection error response.'
+        }
+        $continuation = $page.PSObject.Properties['@odata.nextLink']
+        $nextLink = $null
+        if ($null -ne $continuation) {
+            $nextLink = $continuation.Value
+            if ($null -eq $nextLink) {
+                throw 'Microsoft Graph returned an invalid collection continuation.'
+            }
+        }
         foreach ($item in @(Get-EmergencyAccessGraphRows $page 'value' -IdentityProperties $IdentityProperties)) {
             $items.Add($item)
-        }
-        $nextLink = Get-EmergencyAccessGraphField $page '@odata.nextLink'
-        $hasContinuation = if ($page -is [Collections.IDictionary]) {
-            $page.Keys -contains '@odata.nextLink'
-        }
-        else {
-            $null -ne $page.PSObject.Properties['@odata.nextLink']
-        }
-        if ($hasContinuation -and $null -eq $nextLink) {
-            throw 'Microsoft Graph returned an invalid collection continuation.'
         }
     }
     return @($items)
