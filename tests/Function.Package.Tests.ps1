@@ -10,6 +10,29 @@ Describe 'Mode-specific Function packaging' {
         (Import-PowerShellDataFile (Join-Path $sourcePath 'requirements.psd1')).Count | Should -Be 0
     }
 
+    It 'rejects every missing required file before staging in <mode>' -ForEach @(
+        @{ mode = 'function-scheduled'; trigger = 'TimerRemediation' }
+        @{ mode = 'sentinel-function'; trigger = 'HttpRemediation' }
+    ) {
+        $source = Join-Path $TestDrive "incomplete-$mode"
+        $destination = Join-Path $TestDrive "package-$mode"
+        $required = 'host.json', 'profile.ps1', 'requirements.psd1', 'shared/EmergencyAccess.Remediation.psm1',
+                    "$trigger/function.json", "$trigger/run.ps1"
+        foreach ($file in $required) {
+            $path = Join-Path $source $file
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+            Set-Content -LiteralPath $path -Value 'fixture'
+        }
+        foreach ($file in $required) {
+            $path = Join-Path $source $file
+            Remove-Item -LiteralPath $path
+            { New-FunctionPackage -SourcePath $source -Mode $mode -DestinationPath $destination } |
+                Should -Throw "Missing required Function package file: $file"
+            Test-Path -LiteralPath $destination | Should -BeFalse
+            Set-Content -LiteralPath $path -Value 'fixture'
+        }
+    }
+
     It 'packages only the timer trigger for scheduled mode' {
         $destination = Join-Path $TestDrive 'scheduled'
         New-FunctionPackage -SourcePath $sourcePath -Mode function-scheduled `
@@ -63,6 +86,67 @@ Describe 'Function deployment staging' {
         }
         $stagedPackageRoot = Get-Content -LiteralPath (Join-Path $TestDrive 'staged-package-path.txt')
         Test-Path -LiteralPath $stagedPackageRoot | Should -BeFalse
+    }
+
+    It 'packages exactly the runtime files from clean and dirty sources in <mode>' -ForEach @(
+        @{ mode = 'function-scheduled'; trigger = 'TimerRemediation' }
+        @{ mode = 'sentinel-function'; trigger = 'HttpRemediation' }
+    ) {
+        $env:AZD_DEPLOYMENT_MODE = $mode
+        $scripts = Join-Path $TestDrive "$mode/scripts"
+        $functions = Join-Path $TestDrive "$mode/src/functions"
+        [void][IO.Directory]::CreateDirectory($scripts)
+        foreach ($name in 'Deploy-Function.ps1', 'Function.Package.psm1') {
+            Copy-Item -LiteralPath "$PSScriptRoot/../scripts/$name" -Destination $scripts
+        }
+        $common = 'host.json', 'profile.ps1', 'requirements.psd1', 'shared/EmergencyAccess.Remediation.psm1'
+        $selected = $common + "$trigger/function.json" + "$trigger/run.ps1"
+        foreach ($file in $common + @('TimerRemediation/function.json', 'TimerRemediation/run.ps1',
+                                      'HttpRemediation/function.json', 'HttpRemediation/run.ps1')) {
+            $target = Join-Path $functions $file
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+            Copy-Item -LiteralPath (Join-Path $sourcePath $file) -Destination $target
+        }
+        $expected = @{}
+        foreach ($file in $selected) {
+            $expected[$file] = (Get-FileHash -LiteralPath (Join-Path $sourcePath $file)).Hash
+        }
+        $manifest = 'Modules/Microsoft.Graph.Authentication/2.32.0/Microsoft.Graph.Authentication.psd1'
+        $expected[$manifest] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('@{}')))
+        Mock Save-Module {
+            $directory = [IO.Directory]::CreateDirectory((Join-Path $Path "$Name/$RequiredVersion"))
+            [IO.File]::WriteAllText((Join-Path $directory.FullName "$Name.psd1"), '@{}')
+        }
+        function az {
+            $args[0..3] | Should -BeExactly @('functionapp', 'deployment', 'source', 'config-zip')
+            $archivePath = $args[([array]::IndexOf($args, '--src') + 1)]
+            Copy-Item -LiteralPath $archivePath -Destination $capture
+            Set-Variable -Name LASTEXITCODE -Value 0 -Scope 1
+        }
+
+        foreach ($case in 'clean', 'dirty') {
+            if ($case -eq 'dirty') {
+                foreach ($file in 'local.settings.json', 'debug.log', 'shared/local.settings.json', 'shared/debug.log',
+                                  'shared/unused.psm1', "$trigger/local.settings.json", "$trigger/debug.log", "$trigger/run.ps1.bak") {
+                    Set-Content -LiteralPath (Join-Path $functions $file) -Value 'synthetic leftover'
+                }
+            }
+            $capture = Join-Path $TestDrive "$mode-$case.zip"
+            & "$scripts/Deploy-Function.ps1"
+            $archive = [IO.Compression.ZipFile]::OpenRead($capture)
+            try {
+                @($archive.Entries.FullName | Sort-Object) | Should -BeExactly @($expected.Keys | Sort-Object)
+                foreach ($entry in $archive.Entries) {
+                    $stream = $entry.Open()
+                    try { (Get-FileHash -InputStream $stream).Hash | Should -BeExactly $expected[$entry.FullName] }
+                    finally { $stream.Dispose() }
+                }
+            }
+            finally { $archive.Dispose() }
+        }
+        Should -Invoke Save-Module -Exactly -Times 2 -ParameterFilter {
+            $Name -eq 'Microsoft.Graph.Authentication' -and $RequiredVersion -eq '2.32.0'
+        }
     }
 
     It 'submits a readable Function ZIP without changing staged source files in <mode>' -ForEach @(
