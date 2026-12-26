@@ -52,20 +52,20 @@ function Invoke-CleanupGraphRequest {
         [string] $Method,
         [Parameter(Mandatory)]
         [string] $Uri,
-        [string] $Body
+        [string] $Body,
+        [switch] $Rollback
     )
 
+    $parameters = @{ Method = $Method; Uri = $Uri }
+    if ($Body) {
+        $parameters.Body = $Body
+        $parameters.ContentType = 'application/json'
+    }
     for ($attempt = 1; $attempt -le 4; $attempt++) {
+        # Recheck even after backoff. Context failures are never transport retries.
+        if ($Method -eq 'PATCH' -or $Rollback) { Assert-CleanupGraphContext $graphSession }
         try {
-            $parameters = @{
-                Method = $Method
-                Uri = $Uri
-            }
-            if ($Body) {
-                $parameters.Body = $Body
-                $parameters.ContentType = 'application/json'
-            }
-            return Invoke-MgGraphRequest @parameters
+            $result = Invoke-MgGraphRequest @parameters
         }
         catch {
             $responseProperty = $_.Exception.PSObject.Properties['Response']
@@ -92,7 +92,16 @@ function Invoke-CleanupGraphRequest {
                 $delaySeconds = [math]::Ceiling(($retryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds)
             }
             Start-Sleep -Seconds ([math]::Max(1, [math]::Min(30, $delaySeconds)))
+            continue
         }
+        if ($Rollback) {
+            Assert-CleanupGraphContext $graphSession
+            if ($Method -eq 'GET' -and $Uri -like '*/conditionalAccess/policies/*' -and
+                ($result.id -isnot [string] -or -not (Test-OwnedObjectId $result.id $Uri.Split('/')[-1]))) {
+                throw 'Unexpected Conditional Access rollback policy.'
+            }
+        }
+        return $result
     }
 }
 
@@ -154,7 +163,7 @@ function Restore-ConditionalAccessGroupReference {
     )
 
     $policyUri = "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/$PolicyId"
-    $freshPolicy = Invoke-CleanupGraphRequest -Method GET -Uri $policyUri
+    $freshPolicy = Invoke-CleanupGraphRequest -Rollback -Method GET -Uri $policyUri
     $currentGroups = @(
         $freshPolicy.conditions.users.excludeGroups |
             Where-Object { $_ } |
@@ -168,6 +177,7 @@ function Restore-ConditionalAccessGroupReference {
         Invoke-EmergencyAccessRemediation `
             -EmergencyAccountsGroupObjectId $GroupId `
             -CAPolicyId $PolicyId `
+            -AssertRequestContext { Assert-CleanupGraphContext $graphSession } `
             -SkipManagedIdentityConnection | Out-Null
         return
     }
@@ -181,8 +191,8 @@ function Restore-ConditionalAccessGroupReference {
             }
         }
     } | ConvertTo-Json -Depth 6 -Compress
-    Invoke-CleanupGraphRequest -Method PATCH -Uri $policyUri -Body $body | Out-Null
-    $verifiedPolicy = Invoke-CleanupGraphRequest -Method GET -Uri $policyUri
+    Invoke-CleanupGraphRequest -Rollback -Method PATCH -Uri $policyUri -Body $body | Out-Null
+    $verifiedPolicy = Invoke-CleanupGraphRequest -Rollback -Method GET -Uri $policyUri
     if ($GroupId -notin @($verifiedPolicy.conditions.users.excludeGroups)) {
         throw "Conditional Access policy '$PolicyId' did not contain the emergency group after rollback PATCH."
     }
@@ -231,7 +241,7 @@ function Restore-TapGroupReference {
     if ($targetId -isnot [string] -or [string]::IsNullOrWhiteSpace($targetId)) {
         throw 'The recorded Temporary Access Pass rollback target has no valid ID.'
     }
-    $configuration = Invoke-CleanupGraphRequest -Method GET -Uri $path
+    $configuration = Invoke-CleanupGraphRequest -Rollback -Method GET -Uri $path
     $targets = @(Get-EmergencyAccessGraphRows $configuration 'includeTargets' -UniqueId)
     $targetIds = @($targets | ForEach-Object { $_.id })
     if ($targetId -in $targetIds) {
@@ -244,8 +254,8 @@ function Restore-TapGroupReference {
         '@odata.type' = '#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration'
         includeTargets = @($targets + $Target)
     } | ConvertTo-Json -Depth 8 -Compress
-    Invoke-CleanupGraphRequest -Method PATCH -Uri $path -Body $body | Out-Null
-    $verifiedConfiguration = Invoke-CleanupGraphRequest -Method GET -Uri $path
+    Invoke-CleanupGraphRequest -Rollback -Method PATCH -Uri $path -Body $body | Out-Null
+    $verifiedConfiguration = Invoke-CleanupGraphRequest -Rollback -Method GET -Uri $path
     $verifiedIds = @(Get-EmergencyAccessGraphRows $verifiedConfiguration 'includeTargets' -UniqueId | ForEach-Object { $_.id })
     if ($targetId -notin $verifiedIds) {
         throw 'The Temporary Access Pass policy did not contain the emergency group after rollback PATCH.'
@@ -317,8 +327,18 @@ foreach ($object in $objects) {
                     Invoke-MgGraphRequest -Method DELETE -Uri $uri -ErrorAction Stop | Out-Null
                 }
                 catch {
-                    # Only the existing group reconciliation may resolve a failed DELETE.
-                    if ($object.Ownership -ne 'AZD_OWNED_EMERGENCY_GROUP_ID') { throw }
+                    # An operator may run cleanup again after a lost readback. For
+                    # users and units only a scoped DELETE 404 may reach the GET.
+                    # Keep the existing group reconciliation and policy rollback.
+                    if ($object.Ownership -ne 'AZD_OWNED_EMERGENCY_GROUP_ID') {
+                        $response = $_.Exception.Response
+                        if ($response -isnot [Net.Http.HttpResponseMessage] -or
+                            $response.StatusCode -ne [Net.HttpStatusCode]::NotFound -or
+                            $response.RequestMessage.Method.Method -cne 'DELETE' -or
+                            -not $uri.Equals($response.RequestMessage.RequestUri.AbsoluteUri, [StringComparison]::Ordinal)) {
+                            throw
+                        }
+                    }
                 }
                 Assert-CleanupGraphAbsence -Uri $uri -Session $graphSession
             }

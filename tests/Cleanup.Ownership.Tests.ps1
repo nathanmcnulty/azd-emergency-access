@@ -1,7 +1,7 @@
 Describe 'Exact cleanup ownership readback' {
     BeforeAll {
-        # Exercise both entry points in a separate runspace. Only local guards and
-        # collection parsing are real. No provider or environment CLI is loaded.
+        # Run both entry points and the real CA helper in an isolated runspace.
+        # All provider and environment CLI commands are synthetic.
         $scripts = Join-Path $TestDrive scripts
         $shared = Join-Path $TestDrive src/functions/shared
         New-Item -ItemType Directory -Path $scripts, $shared -Force | Out-Null
@@ -9,7 +9,7 @@ Describe 'Exact cleanup ownership readback' {
             Copy-Item "$PSScriptRoot/../scripts/$file" $scripts
         }
         Set-Content "$scripts/Tenant.Guards.psm1" 'function Assert-AzdTenantContext {}'
-        Set-Content "$shared/EmergencyAccess.Remediation.psm1" ''
+        Copy-Item "$PSScriptRoot/../src/functions/shared/EmergencyAccess.Remediation.psm1" $shared
         Set-Content "$scripts/EmergencyAccess.GraphAuthentication.psm1" @'
 function Connect-EmergencyAccessGraph {
     @{ tenantId = $env:AZURE_TENANT_ID; account = 'test@example.invalid'; probeSucceeded = $true }
@@ -26,8 +26,8 @@ function Connect-EmergencyAccessGraph {
             function Get-MgContext {
                 @{
                     TenantId = $case.tenant
-                    Account = 'test@example.invalid'
-                    Environment = 'Global'
+                    Account = $case.account
+                    Environment = $case.cloud
                     AuthType = 'Delegated'
                     Scopes = @('Policy.ReadWrite.AuthenticationMethod')
                 }
@@ -38,17 +38,50 @@ function Connect-EmergencyAccessGraph {
                 $response.Content = [Net.Http.StringContent]::new($body)
                 $response
             }
+            function Start-Sleep {
+                if ($case.driftOnRetry) { $case.tenant = $case.other }
+            }
             function Invoke-MgGraphRequest {
                 param($Method, $Uri, $OutputType, $Body, [switch]$SkipHttpErrorCheck)
                 $case.calls.Add("$Method $Uri")
-                if ($Uri.EndsWith('/policies')) { return @{value = @()} }
+                if ($Uri.EndsWith('/policies')) {
+                    if ($case.policy) { return @{value = @($case.policy)} }
+                    return @{value = @()}
+                }
+                if ($case.afterDelete -and $Method -eq 'PATCH') {
+                    $case.rollbackWrites++
+                    if ($case.driftOnRetry) { throw 'HTTP 503' }
+                }
+                if ($Uri -like '*/conditionalAccess/policies/*') {
+                    if ($Method -eq 'PATCH') {
+                        $case.policy.conditions.users.excludeGroups = ($Body | ConvertFrom-Json -AsHashtable).conditions.users.excludeGroups
+                    }
+                    elseif ($case.afterDelete) {
+                        $case.rollbackReads++
+                        if ($case.rollbackReads -eq $case.wrongPolicyRead) { $case.policy.id = $case.other }
+                        if ($case.rollbackReads -eq $case.driftRead) { $case.tenant = $case.other }
+                    }
+                    return $case.policy
+                }
                 if ($Uri.EndsWith('/TemporaryAccessPass')) {
+                    if ($Method -eq 'GET' -and $case.flipOnRollbackRead -and $case.afterDelete) {
+                        $case[$case.flipOnRollbackRead] = $case.other
+                    }
+                    if ($Method -eq 'PATCH' -and $case.afterDelete) {
+                        $case.rollbackPatchTenant = $case.tenant
+                    }
                     if ($Method -eq 'PATCH') {
                         $case.targets = ($Body | ConvertFrom-Json -AsHashtable).includeTargets
                     }
                     return @{includeTargets = $case.targets}
                 }
                 if ($Method -eq 'DELETE') {
+                    $case.afterDelete = $true
+                    if ($case.deleteStatus) {
+                        $response = New-Response ($Uri + $case.deleteSuffix) $case.deleteStatus '{}'
+                        $response.RequestMessage.Method = [Net.Http.HttpMethod]::Delete
+                        throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('fixture', $response)
+                    }
                     if ($case.failedDelete) { throw 'HTTP 404 Request_ResourceNotFound' }
                     return
                 }
@@ -112,6 +145,8 @@ function Connect-EmergencyAccessGraph {
     BeforeEach {
         $case = @{
             tenant = $tenant
+            account = 'test@example.invalid'
+            cloud = 'Global'
             other = $other
             calls = [Collections.Generic.List[string]]::new()
             status = 404
@@ -191,6 +226,149 @@ function Connect-EmergencyAccessGraph {
             Invoke-Fixture
             $case.failure | Should -BeNullOrEmpty
             $case.calls.Count | Should -Be 0
+        }
+
+        It 'blocks TAP rollback after a change to <field> during the rollback read' -ForEach @(
+            @{field = 'tenant'}
+            @{field = 'account'}
+            @{field = 'cloud'}
+        ) {
+            $case.env.AZD_OWNED_EMERGENCY_GROUP_ID = $other
+            $case.env.AZD_EMERGENCY_GROUP_ID = $other
+            $case.targets = @(@{id = $other; targetType = 'group'; isRegistrationRequired = $false})
+            $case.present = "$graph/groups/$other"
+            $case.flipOnRollbackRead = $field
+            Invoke-Fixture
+            $case.failure | Should -Match 'ownership retained.*rollback was incomplete'
+            $case.rollbackPatchTenant | Should -BeNullOrEmpty
+            $case.calls -like 'clear *' | Should -BeNullOrEmpty
+            @($case.calls -like 'PATCH */TemporaryAccessPass').Count | Should -Be 1
+        }
+
+        It 'checks the TAP context again before an existing transient retry' {
+            $case.env.AZD_OWNED_EMERGENCY_GROUP_ID = $other
+            $case.env.AZD_EMERGENCY_GROUP_ID = $other
+            $case.targets = @(@{id = $other; targetType = 'group'; isRegistrationRequired = $false})
+            $case.present = "$graph/groups/$other"
+            $case.driftOnRetry = $true
+            Invoke-Fixture
+            $case.failure | Should -Match 'rollback was incomplete'
+            $case.rollbackWrites | Should -Be 1
+            $case.calls -like 'clear *' | Should -BeNullOrEmpty
+        }
+
+        It 'guards CA rollback for <path>' -ForEach @(
+            @{path = 'direct read drift'; include = 'None'; drift = 1; retry = $false; writes = 0}
+            @{path = 'delegated last read drift'; include = 'All'; drift = 3; retry = $false; writes = 0}
+            @{path = 'delegated retry drift'; include = 'All'; drift = 0; retry = $true; writes = 1}
+            @{path = 'delegated verification drift'; include = 'All'; drift = 4; retry = $false; writes = 1}
+            @{path = 'stable delegated'; include = 'All'; drift = 0; retry = $false; writes = 1}
+            @{path = 'stable direct'; include = 'None'; drift = 0; retry = $false; writes = 1}
+        ) {
+            $case.env.AZD_OWNED_EMERGENCY_GROUP_ID = $other
+            $case.env.AZD_EMERGENCY_GROUP_ID = $other
+            $case.policy = @{id = $sub; state = 'enabled'; conditions = @{users = @{
+                includeUsers = @($include); excludeGroups = @($id, $other)
+            }}}
+            $case.present = "$graph/groups/$other"
+            $case.driftRead = $drift
+            $case.driftOnRetry = $retry
+            $case.rollbackWrites = 0
+            Invoke-Fixture
+            $case.failure | Should -Match 'ownership retained'
+            $case.calls -like 'clear *' | Should -BeNullOrEmpty
+            $case.rollbackWrites | Should -Be $writes
+            $case.policy.state | Should -Be 'enabled'
+            if ($drift -or $retry) {
+                $case.failure | Should -Match 'rollback was incomplete'
+                $case.tenant | Should -Be $other
+            }
+            else {
+                $case.failure | Should -Not -Match 'incomplete'
+                $case.policy.conditions.users.excludeGroups | Should -Be @($id, $other)
+                $case.calls[-1] | Should -Be "GET $graph/identity/conditionalAccess/policies/$sub"
+            }
+        }
+
+        It 'rejects a different policy at rollback read <read>' -ForEach @(
+            @{read = 1}
+            @{read = 2}
+            @{read = 3}
+            @{read = 4}
+        ) {
+            $case.env.AZD_OWNED_EMERGENCY_GROUP_ID = $other
+            $case.env.AZD_EMERGENCY_GROUP_ID = $other
+            $case.policy = @{id = $sub; conditions = @{users = @{
+                includeUsers = @('All'); excludeGroups = @($id, $other)
+            }}}
+            $case.present = "$graph/groups/$other"
+            $case.wrongPolicyRead = $read
+            $case.rollbackWrites = 0
+            Invoke-Fixture
+            $case.failure | Should -Match 'ownership retained.*rollback was incomplete'
+            $case.calls -like 'clear *' | Should -BeNullOrEmpty
+            $case.rollbackWrites | Should -Be ([int]($read -eq 4))
+        }
+
+        It 'also reconciles an already-absent exact administrative unit' {
+            $case.env.AZD_OWNED_EMERGENCY_USER1_ID = $null
+            $case.env.AZD_ADMINISTRATIVE_UNIT_ID = $other
+            $case.env.AZD_OWNED_ADMINISTRATIVE_UNIT_ID = $other
+            $case.deleteStatus = 404
+            Invoke-Fixture
+            $case.failure | Should -BeNullOrEmpty
+            $case.calls | Should -Be @(
+                "DELETE $graph/directory/administrativeUnits/$other", "GET $graph/directory/administrativeUnits/$other",
+                'clear AZD_OWNED_ADMINISTRATIVE_UNIT_ID', 'clear AZD_ADMINISTRATIVE_UNIT_ID'
+            )
+        }
+        It 'reconciles an exact structured DELETE 404 after prior lost read = <lost>' -ForEach @(
+            @{lost = $false}
+            @{lost = $true}
+        ) {
+            if ($lost) {
+                $case.readError = $true
+                Invoke-Fixture
+                $case.failure | Should -Not -BeNullOrEmpty
+                $case.calls | Should -Be @("DELETE $graph/users/$id", "GET $graph/users/$id")
+                $case.calls.Clear()
+                $case.failure = $null
+                $case.readError = $false
+            }
+            $case.deleteStatus = 404
+            $case.body = @{error = @{code = 'Request_ResourceNotFound'; message = 'absent'; target = $id}} | ConvertTo-Json
+            Invoke-Fixture
+            $case.failure | Should -BeNullOrEmpty
+            $case.calls | Should -Be @(
+                "DELETE $graph/users/$id", "GET $graph/users/$id",
+                'clear AZD_OWNED_EMERGENCY_USER1_ID', 'clear AZD_EMERGENCY_USER1_ID',
+                'clear AZD_ONBOARDED_EMERGENCY_USER_IDS', 'clear AZD_SECURITY_KEY_DRILL_FINGERPRINT',
+                'clear AZD_EMERGENCY_USER1_UPN'
+            )
+        }
+        It 'retains ownership for <reason> on DELETE' -ForEach @(
+            @{reason = 'message only'; change = @{failedDelete = $true}}
+            @{reason = 'forbidden'; change = @{deleteStatus = 403}}
+            @{reason = 'wrong URI'; change = @{deleteStatus = 404; deleteSuffix = '/other'}}
+        ) {
+            foreach ($key in $change.Keys) { $case[$key] = $change[$key] }
+            Invoke-Fixture
+            $case.failure | Should -Not -BeNullOrEmpty
+            $case.calls | Should -Be "DELETE $graph/users/$id"
+        }
+        It 'retains ownership after a structured DELETE 404 with <reason>' -ForEach @(
+            @{reason = 'unavailable GET'; change = @{noResponse = $true}}
+            @{reason = 'wrong tenant'; change = @{changeContext = $true}}
+            @{reason = 'forbidden GET'; change = @{status = 403}}
+            @{reason = 'still present'; change = @{status = 200}}
+            @{reason = 'message-only GET'; change = @{readError = $true}}
+            @{reason = 'wrong target'; change = @{body = '{"error":{"code":"Request_ResourceNotFound","target":"other","message":"absent"}}'}}
+        ) {
+            $case.deleteStatus = 404
+            foreach ($key in $change.Keys) { $case[$key] = $change[$key] }
+            Invoke-Fixture
+            $case.failure | Should -Not -BeNullOrEmpty
+            $case.calls | Should -Be @("DELETE $graph/users/$id", "GET $graph/users/$id")
         }
         It 'clears group ownership after a failed DELETE only with independent scoped absence' {
             $case.env.AZD_OWNED_EMERGENCY_USER1_ID = $null
