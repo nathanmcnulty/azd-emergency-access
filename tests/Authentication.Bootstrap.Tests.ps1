@@ -93,12 +93,12 @@ Describe 'Emergency identity bootstrap behavior' {
         $env:AZD_DEPLOYMENT_MODE = 'sentinel-function'
         $env:AZD_FUNCTION_AUTH_CLIENT_ID = 'fixture-app'
         Mock Invoke-MgGraphRequest {
-            if ($Uri -like '*/appRoleAssignments') { return [pscustomobject]@{ value = @() } }
-            return @{ value = @(@{
+            if ($Uri -like '*/appRoleAssignments') { return '{"value":[]}' }
+            return (@{ value = @(@{
                 id = 'fixture-resource'
                 appRoles = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'EmergencyAccess.Remediate') |
                     ForEach-Object { @{ id = $_; value = $_; allowedMemberTypes = @('Application') } }
-            }) }
+            }) }) | ConvertTo-Json -Depth 24 -Compress
         } -ParameterFilter { $Method -eq 'GET' }
         Mock Invoke-MgGraphRequest { } -ParameterFilter { $Method -eq 'POST' }
 
@@ -121,12 +121,12 @@ Describe 'Emergency identity bootstrap behavior' {
         $env:AZD_DEPLOYMENT_MODE = 'sentinel-function'
         $env:AZD_FUNCTION_AUTH_CLIENT_ID = 'fixture-app'
         Mock Invoke-MgGraphRequest {
-            if ($Uri -like '*/appRoleAssignments') { return $script:assignmentPage }
-            return @{ value = @(@{
+            if ($Uri -like '*/appRoleAssignments') { return (ConvertTo-Json -InputObject $script:assignmentPage -Depth 24 -Compress) }
+            return (@{ value = @(@{
                 id = 'fixture-resource'
                 appRoles = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All', 'EmergencyAccess.Remediate') |
                     ForEach-Object { @{ id = $_; value = $_; allowedMemberTypes = @('Application') } }
-            }) }
+            }) }) | ConvertTo-Json -Depth 24 -Compress
         } -ParameterFilter { $Method -eq 'GET' }
         Mock Invoke-MgGraphRequest { throw 'Unexpected assignment write.' } -ParameterFilter { $Method -eq 'POST' }
 
@@ -142,11 +142,11 @@ Describe 'Emergency identity bootstrap behavior' {
     It 'does not attempt a role grant after Graph denies assignment read access' {
         Mock Invoke-MgGraphRequest {
             if ($Uri -like '*/appRoleAssignments') { throw 'HTTP 403 fixture assignment read denied' }
-            return @{ value = @(@{
+            return (@{ value = @(@{
                 id = 'fixture-resource'
                 appRoles = @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'Application.Read.All') |
                     ForEach-Object { @{ id = $_; value = $_; allowedMemberTypes = @('Application') } }
-            }) }
+            }) }) | ConvertTo-Json -Depth 24 -Compress
         } -ParameterFilter { $Method -eq 'GET' }
         Mock Invoke-MgGraphRequest { throw 'Unexpected assignment write.' } -ParameterFilter { $Method -eq 'POST' }
 
@@ -159,23 +159,63 @@ Describe 'Emergency identity bootstrap behavior' {
 
     It 'validates an empty Graph page, follows its next link, and rejects an invalid continuation' {
         Mock Invoke-MgGraphRequest {
-            if ($Uri -like '*skiptoken*') { return [pscustomobject]@{ value = @(@{ id = 'fixture-member' }) } }
-            return [pscustomobject]@{
+            if ($Uri -like '*skiptoken*') { return '{"value":[{"id":"fixture-member"}]}' }
+            return (@{
                 value = @()
                 '@odata.nextLink' = 'https://graph.microsoft.com/v1.0/groups/fixture/members?$skiptoken=fixture'
-            }
+            }) | ConvertTo-Json -Depth 24 -Compress
         }
         & {
             Set-StrictMode -Version Latest
             @(Get-GraphCollection 'groups/fixture/members').Count | Should -Be 1
         }
-        Mock Invoke-MgGraphRequest { @{ value = @(); '@odata.nextLink' = 'https://example.invalid/v1.0/groups/fixture/members' } }
+        Mock Invoke-MgGraphRequest { '{"value":[],"@odata.nextLink":"https://example.invalid/v1.0/groups/fixture/members"}' }
         { Get-GraphCollection 'groups/fixture/members' } | Should -Throw '*invalid collection continuation*'
         Should -Invoke Invoke-MgGraphRequest -Exactly -Times 0 -ParameterFilter { $Uri -like '*example.invalid*' }
     }
 
+
+    It 'rejects <Scenario> at the onboarding reader without returning partial rows' -ForEach @(
+        @{ Scenario = 'Keys metadata with an explicit null continuation'; Json = '{"Keys":[],"value":[{"id":"first"}],"@odata.nextLink":null}'; Late = $false; Expected = '*invalid collection continuation*' }
+        @{ Scenario = 'error plus value'; Json = '{"error":{"code":"FixtureFailure"},"value":[{"id":"first"}]}'; Late = $false; Expected = '*collection error response*' }
+        @{ Scenario = 'error plus value on a later page'; Json = '{"error":null,"value":[{"id":"second"}]}'; Late = $true; Expected = '*collection error response*' }
+        @{ Scenario = 'duplicate collection property'; Json = '{"value":[],"value":[{"id":"first"}]}'; Late = $false; Expected = '*invalid collection JSON*' }
+        @{ Scenario = 'duplicate row property on a later page'; Json = '{"value":[{"id":"wrong","id":"second"}]}'; Late = $true; Expected = '*invalid collection JSON*' }
+    ) {
+        $script:bootstrapPageJson = $Json
+        $script:bootstrapErrorOnLaterPage = $Late
+        Mock Invoke-MgGraphRequest {
+            $json = if ($script:bootstrapErrorOnLaterPage -and $Uri -notlike '*cursor=fixture') {
+                '{"value":[{"id":"first"}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/groups/fixture/members?cursor=fixture"}'
+            } else { $script:bootstrapPageJson }
+            if ($OutputType -eq 'Json') { return $json }
+            return ConvertFrom-Json -InputObject $json -AsHashtable
+        }
+        $seen = [Collections.Generic.List[object]]::new()
+        { Get-GraphCollection 'groups/fixture/members' | ForEach-Object { $seen.Add($_) } } |
+            Should -Throw $Expected
+        $seen.Count | Should -Be 0
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times $(if ($Late) { 2 } else { 1 }) -ParameterFilter { $Method -eq 'GET' }
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 0 -ParameterFilter { $Method -ne 'GET' }
+    }
+
+    It 'returns complete ordered pages when Keys metadata is present and the terminal nextLink is omitted' {
+        Mock Invoke-MgGraphRequest {
+            $json = if ($Uri -like '*cursor=fixture') {
+                '{"Keys":[],"value":[{"id":"second"}]}'
+            } else {
+                '{"Keys":[],"value":[{"id":"first"}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/groups/fixture/members?cursor=fixture"}'
+            }
+            if ($OutputType -eq 'Json') { return $json }
+            return ConvertFrom-Json -InputObject $json -AsHashtable
+        }
+        @(Get-GraphCollection 'groups/fixture/members').id | Should -Be @('first', 'second')
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 2 -ParameterFilter { $Method -eq 'GET' }
+        Should -Invoke Invoke-MgGraphRequest -Exactly -Times 0 -ParameterFilter { $Method -ne 'GET' }
+    }
+
     It 'distinguishes an empty group and an empty passkey exclusion list under inherited strict mode' {
-        Mock Invoke-MgGraphRequest { [pscustomobject]@{ value = @() } }
+        Mock Invoke-MgGraphRequest { '{"value":[]}' }
         Mock Invoke-Graph { @{ state = 'enabled'; includeTargets = @(@{ id = 'all_users' }); excludeTargets = @() } }
         Mock Set-AzdValue
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'fixture@example.invalid'; displayName = 'Fixture' })
@@ -381,12 +421,12 @@ Describe 'Emergency identity bootstrap behavior' {
     It 'counts only device-bound passkey methods after policy validation' {
         Mock Assert-PasskeyPolicyApplicable
         Mock Invoke-MgGraphRequest {
-            [pscustomobject]@{
+            (@{
                 value = @(
                     [pscustomobject]@{ id = 'key-1'; passkeyType = 'deviceBound' },
                     [pscustomobject]@{ id = 'key-2'; passkeyType = 'synced' }
                 )
-            }
+            }) | ConvertTo-Json -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = '11111111-1111-1111-1111-111111111111'; userPrincipalName = 'one@contoso.onmicrosoft.com' })
 
@@ -412,12 +452,12 @@ Describe 'Emergency identity bootstrap behavior' {
             }
         }
         Mock Invoke-MgGraphRequest {
-            [pscustomobject]@{
+            (@{
                 value = @(
                     [pscustomobject]@{ id = 'key-1'; passkeyType = 'deviceBound'; aaGuid = 'blocked-aaguid' },
                     [pscustomobject]@{ id = 'key-2'; passkeyType = 'deviceBound'; aaGuid = 'blocked-aaguid' }
                 )
-            }
+            }) | ConvertTo-Json -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@contoso.onmicrosoft.com' })
 
@@ -431,12 +471,12 @@ Describe 'Emergency identity bootstrap behavior' {
         }
         $script:secondKeyId = 'key-2'
         Mock Invoke-MgGraphRequest {
-            [pscustomobject]@{
+            (@{
                 value = @(
                     [pscustomobject]@{ id = 'key-1'; passkeyType = 'deviceBound'; aaGuid = 'aaguid-1' },
                     [pscustomobject]@{ id = $script:secondKeyId; passkeyType = 'deviceBound'; aaGuid = 'aaguid-2' }
                 )
-            }
+            }) | ConvertTo-Json -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@contoso.onmicrosoft.com' })
 
@@ -452,10 +492,10 @@ Describe 'Emergency identity bootstrap behavior' {
             [pscustomobject]@{ Policy = [pscustomobject]@{}; Target = [pscustomobject]@{} }
         }
         Mock Invoke-MgGraphRequest {
-            @{ value = @(
+            (@{ value = @(
                 @{ id = 'same-method'; passkeyType = 'deviceBound' },
                 @{ id = 'same-method'; passkeyType = 'deviceBound' }
-            ) }
+            ) }) | ConvertTo-Json -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
 
@@ -475,7 +515,7 @@ Describe 'Emergency identity bootstrap behavior' {
             else {
                 $page['@odata.nextLink'] = 'https://graph.microsoft.com/v1.0/users/user-1/authentication/fido2Methods?cursor=fixture'
             }
-            $page
+            ConvertTo-Json -InputObject $page -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
 
@@ -491,7 +531,7 @@ Describe 'Emergency identity bootstrap behavior' {
         Mock Invoke-MgGraphRequest {
             $page = @{ value = @(@{ id = 'same-key'; passkeyType = 'deviceBound' }) }
             if ($Uri -eq $script:keyPath) { $page['@odata.nextLink'] = $script:keyPath + '?cursor=fixture' }
-            $page
+            ConvertTo-Json -InputObject $page -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
 
@@ -512,13 +552,13 @@ Describe 'Emergency identity bootstrap behavior' {
         }
         $script:continuation = $continuation
         Mock Invoke-MgGraphRequest {
-            @{
+            (@{
                 value = @(
                     @{ id = 'key-1'; passkeyType = 'deviceBound' },
                     @{ id = 'key-2'; passkeyType = 'deviceBound' }
                 )
                 '@odata.nextLink' = $script:continuation
-            }
+            }) | ConvertTo-Json -Depth 24 -Compress
         }
         $users = @([pscustomobject]@{ id = 'user-1'; userPrincipalName = 'one@fixture.invalid' })
 
@@ -528,7 +568,11 @@ Describe 'Emergency identity bootstrap behavior' {
         Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
     }
 
-    It 'rejects an incomplete second page in the Workload entry point before group or policy reconciliation' {
+    It 'rejects <Case> in the Workload entry point before group or policy reconciliation' -ForEach @(
+        @{ Case = 'a second page without value'; LateJson = '{"unexpected":"missing value array"}'; Expected = "Microsoft Graph response must contain an array in 'value'." }
+        @{ Case = 'a second page with rows and an error'; LateJson = '{"error":{"code":"FixtureFailure"},"value":[{"id":"key-3","passkeyType":"deviceBound"}]}'; Expected = '*collection error response*' }
+    ) {
+        $script:workloadLatePage = $LateJson
         $workload = $script:bootstrapAst.EndBlock.Statements |
             Where-Object { $_ -is [System.Management.Automation.Language.IfStatementAst] -and
                 $_.Clauses[0].Item1.Extent.Text -ceq "$('$Phase') -in 'All', 'Workload'" }
@@ -557,17 +601,17 @@ Describe 'Emergency identity bootstrap behavior' {
             Mock Resolve-EmergencyGroup { throw 'Group reconciliation was reached.' }
             Mock Invoke-EmergencyAccessRemediation { throw 'Conditional Access reconciliation was reached.' }
             Mock Invoke-MgGraphRequest {
-                if (([uri]$Uri).Query -ceq '?cursor=fixture') { return @{ unexpected = 'missing value array' } }
-                @{
+                if (([uri]$Uri).Query -ceq '?cursor=fixture') { return $script:workloadLatePage }
+                (@{
                     value = @(
                         @{ id = 'key-1'; passkeyType = 'deviceBound' },
                         @{ id = 'key-2'; passkeyType = 'deviceBound' }
                     )
                     '@odata.nextLink' = [string]$Uri + '?cursor=fixture'
-                }
+                }) | ConvertTo-Json -Depth 24 -Compress
             }
 
-            { & $workloadBody } | Should -Throw "Microsoft Graph response must contain an array in 'value'."
+            { & $workloadBody } | Should -Throw $Expected
             Should -Invoke Resolve-EmergencyGroup -Times 0 -Exactly
             Should -Invoke Invoke-EmergencyAccessRemediation -Times 0 -Exactly
             Should -Invoke Invoke-Graph -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
