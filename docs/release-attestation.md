@@ -13,14 +13,12 @@ owner separately authorizes the release.
 
 - Record the reviewed full commit on the current default branch and confirm it
   contains the reviewed workflow. Select an unused top-level version tag
-  starting with `v` and a digit. Confirm the owner-approved signer and publisher.
+  starting with `v` and a digit.
 - Inspect effective rules for the exact tag before release. Require protection
   against creation by unauthorized actors, updates and deletion, with bypass
-  scope reviewed. Record the rules, approved signer, and signed annotated tag
-  object's full SHA. Verify the tag locally using `git tag -v "$tag"` and
-  confirm that its direct target is the reviewed commit.
+  scope reviewed. Confirm that the tag points directly to the reviewed commit.
 - The workflow accepts a newly created tag push for a protected ref. It compares
-  the API tag ref and verified signed tag object with the checkout, push commit,
+  the API tag ref and verified tag object with the checkout, push commit,
   and default-branch ancestry. GitHub's protected-ref signal does not specify
   which rules apply. The push SHA binds the commit, so the operator's tag-object
   record and immutable tag protection are required to detect replacement of an
@@ -29,7 +27,7 @@ owner separately authorizes the release.
 ## Verify and distribute the source archive
 
 Set `tag`, `commit` (full SHA), and `run_id` in Bash using the recorded release
-input. Confirm that the exact remote tag and signed annotation still match
+input. Confirm that the exact remote tag and annotation still match
 the recorded object and commit. Check the run's workflow, push event, tag,
 head SHA and successful conclusion before downloading.
 
