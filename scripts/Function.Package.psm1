@@ -15,14 +15,25 @@ function New-FunctionPackage {
         'HttpRemediation'
     }
 
-    [void](New-Item -ItemType Directory -Path $DestinationPath -Force)
-    foreach ($file in 'host.json', 'profile.ps1', 'requirements.psd1') {
-        Copy-Item -LiteralPath (Join-Path $SourcePath $file) -Destination $DestinationPath
+    $runtimeFiles = @(
+        'host.json'
+        'profile.ps1'
+        'requirements.psd1'
+        'shared/EmergencyAccess.Remediation.psm1'
+        "$triggerName/function.json"
+        "$triggerName/run.ps1"
+    )
+    foreach ($file in $runtimeFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $SourcePath $file) -PathType Leaf)) {
+            throw "Missing required Function package file: $file"
+        }
     }
-    Copy-Item -LiteralPath (Join-Path $SourcePath 'shared') `
-        -Destination (Join-Path $DestinationPath 'shared') -Recurse
-    Copy-Item -LiteralPath (Join-Path $SourcePath $triggerName) `
-        -Destination (Join-Path $DestinationPath $triggerName) -Recurse
+
+    foreach ($file in $runtimeFiles) {
+        $target = Join-Path $DestinationPath $file
+        [void](New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force -ErrorAction Stop)
+        Copy-Item -LiteralPath (Join-Path $SourcePath $file) -Destination $target -ErrorAction Stop
+    }
 
     return $DestinationPath
 }
