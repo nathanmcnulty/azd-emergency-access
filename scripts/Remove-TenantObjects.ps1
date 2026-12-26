@@ -29,11 +29,11 @@ if ($env:AZD_OWNED_EMERGENCY_GROUP_ID) {
 $allowInteractiveGraph = -not (
     $env:CI -or $env:AZD_NON_INTERACTIVE -eq 'true' -or [Console]::IsInputRedirected
 )
-Connect-EmergencyAccessGraph `
+$graphSession = Connect-EmergencyAccessGraph `
     -Scopes $requiredScopes `
     -ProbeUri '/v1.0/users?$top=1&$select=id' `
     -AllowInteractive:$allowInteractiveGraph `
-    -AllowContextReplacement:$allowInteractiveGraph | Out-Null
+    -AllowContextReplacement:$allowInteractiveGraph
 $context = Get-MgContext
 $missingScopes = @()
 if ($env:AZD_OWNED_EMERGENCY_GROUP_ID -and
@@ -299,6 +299,8 @@ $objects = @(
 foreach ($object in $objects) {
     if (Test-OwnedObjectId -CurrentId $object.CurrentId -OwnedId $object.OwnedId) {
         if ($PSCmdlet.ShouldProcess($object.OwnedId, "Delete object recorded by $($object.Ownership)")) {
+            $uri = "$($object.Uri)/$($object.OwnedId)"
+            Assert-CleanupGraphContext $graphSession
             $changedConditionalAccessPolicies = [Collections.Generic.List[string]]::new()
             $changedTapTargets = [Collections.Generic.List[object]]::new()
             try {
@@ -310,7 +312,15 @@ foreach ($object in $objects) {
                         -GroupId $object.OwnedId `
                         -ChangedTargets $changedTapTargets
                 }
-                Invoke-MgGraphRequest -Method DELETE -Uri "$($object.Uri)/$($object.OwnedId)"
+                Assert-CleanupGraphContext $graphSession
+                try {
+                    Invoke-MgGraphRequest -Method DELETE -Uri $uri -ErrorAction Stop | Out-Null
+                }
+                catch {
+                    # Only the existing group reconciliation may resolve a failed DELETE.
+                    if ($object.Ownership -ne 'AZD_OWNED_EMERGENCY_GROUP_ID') { throw }
+                }
+                Assert-CleanupGraphAbsence -Uri $uri -Session $graphSession
             }
             catch {
                 $deletionError = $_
@@ -318,63 +328,31 @@ foreach ($object in $objects) {
                     throw
                 }
 
-                $groupState = 'unknown'
-                $verificationErrors = [Collections.Generic.List[string]]::new()
-                for ($attempt = 1; $attempt -le 4 -and $groupState -eq 'unknown'; $attempt++) {
+                # Never roll back policy changes through a different Graph context.
+                Assert-CleanupGraphContext $graphSession
+                $restoreErrors = [Collections.Generic.List[string]]::new()
+                foreach ($policyId in $changedConditionalAccessPolicies) {
                     try {
-                        Invoke-MgGraphRequest -Method GET -Uri "$($object.Uri)/$($object.OwnedId)?`$select=id" | Out-Null
-                        $groupState = 'exists'
+                        Restore-ConditionalAccessGroupReference `
+                            -GroupId $object.OwnedId `
+                            -PolicyId $policyId
                     }
                     catch {
-                        if ($_.Exception.Message -match 'HTTP 404|Request_ResourceNotFound') {
-                            $groupState = 'deleted'
-                        }
-                        else {
-                            $verificationErrors.Add($_.Exception.Message)
-                            if ($attempt -lt 4) {
-                                Start-Sleep -Seconds ([math]::Pow(2, $attempt - 1))
-                            }
-                        }
+                        $restoreErrors.Add("$policyId`: $($_.Exception.Message)")
                     }
                 }
-
-                if ($groupState -ne 'deleted') {
-                    $restoreErrors = [Collections.Generic.List[string]]::new()
-                    foreach ($policyId in $changedConditionalAccessPolicies) {
-                        try {
-                            Restore-ConditionalAccessGroupReference `
-                                -GroupId $object.OwnedId `
-                                -PolicyId $policyId
-                        }
-                        catch {
-                            $restoreErrors.Add("$policyId`: $($_.Exception.Message)")
-                        }
+                foreach ($tapTarget in $changedTapTargets) {
+                    try {
+                        Restore-TapGroupReference -Target $tapTarget
                     }
-                    foreach ($tapTarget in $changedTapTargets) {
-                        try {
-                            Restore-TapGroupReference -Target $tapTarget
-                        }
-                        catch {
-                            $restoreErrors.Add("Temporary Access Pass policy: $($_.Exception.Message)")
-                        }
+                    catch {
+                        $restoreErrors.Add("Temporary Access Pass policy: $($_.Exception.Message)")
                     }
-                    if ($restoreErrors.Count -gt 0) {
-                        $stateDetail = if ($groupState -eq 'unknown') {
-                            " State verification also failed: $($verificationErrors -join '; ')."
-                        }
-                        else {
-                            ''
-                        }
-                        throw "Emergency group cleanup failed and security-policy rollback was incomplete. Operation: $($deletionError.Exception.Message)$stateDetail Rollback: $($restoreErrors -join '; ')"
-                    }
-                    $stateDetail = if ($groupState -eq 'unknown') {
-                        ' Group existence could not be confirmed after four attempts; rollback was attempted for every recorded policy change.'
-                    }
-                    else {
-                        ' All removed Conditional Access exclusions were restored, along with Temporary Access Pass targets.'
-                    }
-                    throw "Emergency group cleanup failed.$stateDetail $($deletionError.Exception.Message)"
                 }
+                if ($restoreErrors.Count -gt 0) {
+                    throw "Emergency group ownership retained. Security-policy rollback was incomplete. Operation: $($deletionError.Exception.Message) Rollback: $($restoreErrors -join '; ')"
+                }
+                throw "Emergency group ownership retained. Rollback was attempted for every recorded policy change. $($deletionError.Exception.Message)"
             }
             & azd env set $object.Ownership '' | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Unable to clear $($object.Ownership)." }
