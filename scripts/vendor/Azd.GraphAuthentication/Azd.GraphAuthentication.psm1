@@ -30,9 +30,11 @@ function Get-AzdGraphContextAssessment {
     param(
         [AllowNull()][object] $Context,
         [Parameter(Mandatory)][guid] $TenantId,
+        [Parameter(Mandatory)][guid] $ExpectedClientId,
         [Parameter(Mandatory)][string] $Environment,
         [Parameter(Mandatory)][string] $ExpectedAccount,
-        [Parameter(Mandatory)][string[]] $Scopes
+        [Parameter(Mandatory)][string[]] $Scopes,
+        [ValidateSet('CurrentUser', 'Process')][string] $ContextScope = 'CurrentUser'
     )
 
     $reasons = [System.Collections.Generic.List[string]]::new()
@@ -41,6 +43,18 @@ function Get-AzdGraphContextAssessment {
         $reasons.Add('no Microsoft Graph context is available')
     }
     else {
+        # Older or incomplete contexts cannot prove which application acquired
+        # the token. Never infer the client from tenant, account, or scopes.
+        $clientIdProperty = $Context.PSObject.Properties['ClientId']
+        $contextClientId = [guid]::Empty
+        if ($null -eq $clientIdProperty -or
+            -not [guid]::TryParse([string] $clientIdProperty.Value, [ref] $contextClientId) -or
+            $contextClientId -eq [guid]::Empty) {
+            $reasons.Add('the context client ID is unavailable or invalid')
+        }
+        elseif ($contextClientId -ne $ExpectedClientId) {
+            $reasons.Add('the context client ID does not match')
+        }
         if ([string] $Context.TenantId -ine $TenantId.Guid) {
             $reasons.Add('the context tenant does not match')
         }
@@ -50,8 +64,8 @@ function Get-AzdGraphContextAssessment {
         if ([string] $Context.AuthType -ine 'Delegated') {
             $reasons.Add('the context is not delegated')
         }
-        if ([string] $Context.ContextScope -ine 'CurrentUser') {
-            $reasons.Add('the context is not persisted for the current user')
+        if ([string] $Context.ContextScope -ine $ContextScope) {
+            $reasons.Add("the context scope does not match the required $ContextScope scope")
         }
         if ([string]::IsNullOrWhiteSpace([string] $Context.Account)) {
             $reasons.Add('the context has no selected account')
@@ -134,6 +148,7 @@ function New-AzdGraphSessionResult {
 
     return [pscustomobject] [ordered]@{
         tenantId = [string] $Context.TenantId
+        clientId = ([guid] $Context.ClientId).Guid
         environment = [string] $Context.Environment
         account = [string] $Context.Account
         authType = [string] $Context.AuthType
@@ -152,6 +167,9 @@ function Connect-AzdGraphSession {
         [guid] $TenantId,
 
         [Parameter(Mandatory)]
+        [guid] $ExpectedClientId,
+
+        [Parameter(Mandatory)]
         [string[]] $Scopes,
 
         [Parameter(Mandatory)]
@@ -167,9 +185,21 @@ function Connect-AzdGraphSession {
         [switch] $AllowContextReplacement,
 
         [ValidateRange(60, 900)]
-        [int] $ClientTimeoutSeconds = 300
+        [int] $ClientTimeoutSeconds = 300,
+
+        [ValidateSet('CurrentUser', 'Process')]
+        [string] $ContextScope = 'CurrentUser',
+        [switch] $VerifySetupClient,
+        [guid] $ExpectedSetupPrincipalId
     )
 
+    if ($TenantId -eq [guid]::Empty) { throw 'TenantId must identify a nonempty tenant.' }
+    # Validate the application binding before any Graph command, including
+    # environment discovery. The SDK default is never a solution-owned client.
+    if ($ExpectedClientId -eq [guid]::Empty -or
+        $ExpectedClientId -eq [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e') {
+        throw 'ExpectedClientId must identify a nonempty solution-owned application, not Microsoft Graph Command Line Tools.'
+    }
     $expectedAccountName = $ExpectedAccount.Trim()
     if ($expectedAccountName -notmatch '^[^@\s]+@[^@\s]+$') {
         throw 'ExpectedAccount must be a nonempty user principal name.'
@@ -185,12 +215,58 @@ function Connect-AzdGraphSession {
     }
     $environmentName = [string] $environments[0].Name
     $context = Get-MgContext
+    # SDK connection failure can clean up the previously selected context.
+    # Do not risk persisted user sessions when opting into Process scope.
+    if ($ContextScope -ieq 'Process' -and $null -ne $context) {
+        $scopeProperty = $context.PSObject.Properties['ContextScope']
+        if ($null -eq $scopeProperty -or [string] $scopeProperty.Value -ine 'Process') {
+            throw 'Process-scoped Graph authentication cannot replace an inherited non-Process context, even with replacement authorization. Start a fresh pwsh -NoProfile process and rerun setup without disconnecting existing sessions.'
+        }
+    }
     $assessment = Get-AzdGraphContextAssessment `
         -Context $context `
         -TenantId $TenantId `
+        -ExpectedClientId $ExpectedClientId `
         -Environment $environmentName `
+        -ContextScope $ContextScope `
         -ExpectedAccount $expectedAccountName `
         -Scopes $requiredScopes
+
+    if ($VerifySetupClient) {
+        # A Function review cannot inherit the grant privilege. Recheck the
+        # exact context and setup service principal on every retained request.
+        $expectedUri = "/v1.0/servicePrincipals(appId='$ExpectedClientId')?`$select=id,appId,appOwnerOrganizationId"
+        if ($AllowInteractive -or $AllowContextReplacement -or $ContextScope -cne 'Process' -or
+            $Environment -cne 'Global' -or $ProbeUri -cne $expectedUri -or -not $assessment.IsUsable) {
+            throw 'A matching noninteractive setup-client context and exact probe are required.'
+        }
+        # The SDK can expose context and authentication kinds as scalar enums.
+        # The assessment above already checked their names and identifier values.
+        foreach ($field in 'ContextScope','AuthType') {
+            if ($context.$field -isnot [string] -and $context.$field -isnot [enum]) { throw 'Invalid setup context kind.' }
+        }
+        foreach ($field in 'TenantId','ClientId','Environment','Account') {
+            if ($context.$field -isnot [string]) { throw 'Invalid setup context identity.' }
+        }
+        $actual = @($context.Scopes)
+        if ($actual.Count -ne $requiredScopes.Count -or
+            @($actual | Where-Object { $_ -isnot [string] -or $_ -cnotin $requiredScopes }).Count) {
+            throw 'The active delegated scopes differ from the exact setup scope set.'
+        }
+        $sp = Invoke-MgGraphRequest -Method GET -Uri $ProbeUri -OutputType PSObject -ErrorAction Stop
+        $objectId = [guid]::Empty
+        if ($sp -isnot [pscustomobject] -or $sp.PSObject.Properties['@odata.nextLink'] -or
+            $sp.PSObject.Properties['error'] -or $sp.id -isnot [string] -or
+            -not [guid]::TryParseExact($sp.id,'D',[ref]$objectId) -or $objectId -eq [guid]::Empty -or
+            ($ExpectedSetupPrincipalId -and $objectId -ne $ExpectedSetupPrincipalId) -or
+            $sp.appId -isnot [string] -or $sp.appId -ine $ExpectedClientId.Guid -or
+            $sp.appOwnerOrganizationId -isnot [string] -or $sp.appOwnerOrganizationId -ine $TenantId.Guid) {
+            throw 'The setup service principal does not match its tenant, client or retained identity.'
+        }
+        $result = New-AzdGraphSessionResult -Context $context -Scopes $requiredScopes -ConnectInvoked $false -ContextReused $true
+        $result | Add-Member -NotePropertyName setupPrincipalId -NotePropertyValue $objectId.Guid
+        return $result
+    }
 
     if ($assessment.IsUsable) {
         $probe = Test-AzdGraphProbe -ProbeUri $ProbeUri
@@ -221,9 +297,10 @@ function Connect-AzdGraphSession {
 
     $connectParameters = @{
         TenantId = $TenantId.Guid
+        ClientId = $ExpectedClientId.Guid
         Environment = $environmentName
         Scopes = $requiredScopes
-        ContextScope = 'CurrentUser'
+        ContextScope = $ContextScope
         ClientTimeout = $ClientTimeoutSeconds
         NoWelcome = $true
         ErrorAction = 'Stop'
@@ -232,14 +309,16 @@ function Connect-AzdGraphSession {
         Connect-MgGraph @connectParameters | Out-Null
     }
     catch {
-        throw "Interactive Microsoft Graph authentication through the normal broker or browser flow failed. No alternate authentication flow was started. Error type: $($_.Exception.GetType().FullName)."
+        throw "Interactive Microsoft Graph authentication through the normal broker or browser flow failed. The coordinator did not request an alternate authentication flow; SDK-internal fallback may still occur. Error type: $($_.Exception.GetType().FullName)."
     }
 
     $context = Get-MgContext
     $assessment = Get-AzdGraphContextAssessment `
         -Context $context `
         -TenantId $TenantId `
+        -ExpectedClientId $ExpectedClientId `
         -Environment $environmentName `
+        -ContextScope $ContextScope `
         -ExpectedAccount $expectedAccountName `
         -Scopes $requiredScopes
     if (-not $assessment.IsUsable) {

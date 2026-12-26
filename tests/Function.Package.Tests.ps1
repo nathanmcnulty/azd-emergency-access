@@ -82,7 +82,7 @@ Describe 'Function deployment staging' {
         { & "$PSScriptRoot/../scripts/Deploy-Function.ps1" } |
             Should -Throw '*Synthetic dependency failure*'
         Should -Invoke Save-Module -Exactly -Times 1 -ParameterFilter {
-            $Name -eq 'Microsoft.Graph.Authentication' -and $RequiredVersion -eq '2.32.0'
+            $Name -eq 'Microsoft.Graph.Authentication' -and $RequiredVersion -eq '2.42.0'
         }
         $stagedPackageRoot = Get-Content -LiteralPath (Join-Path $TestDrive 'staged-package-path.txt')
         Test-Path -LiteralPath $stagedPackageRoot | Should -BeFalse
@@ -111,7 +111,7 @@ Describe 'Function deployment staging' {
         foreach ($file in $selected) {
             $expected[$file] = (Get-FileHash -LiteralPath (Join-Path $sourcePath $file)).Hash
         }
-        $manifest = 'Modules/Microsoft.Graph.Authentication/2.32.0/Microsoft.Graph.Authentication.psd1'
+        $manifest = 'Modules/Microsoft.Graph.Authentication/2.42.0/Microsoft.Graph.Authentication.psd1'
         $expected[$manifest] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('@{}')))
         Mock Save-Module {
             $directory = [IO.Directory]::CreateDirectory((Join-Path $Path "$Name/$RequiredVersion"))
@@ -145,7 +145,7 @@ Describe 'Function deployment staging' {
             finally { $archive.Dispose() }
         }
         Should -Invoke Save-Module -Exactly -Times 2 -ParameterFilter {
-            $Name -eq 'Microsoft.Graph.Authentication' -and $RequiredVersion -eq '2.32.0'
+            $Name -eq 'Microsoft.Graph.Authentication' -and $RequiredVersion -eq '2.42.0'
         }
     }
 

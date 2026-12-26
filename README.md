@@ -25,24 +25,26 @@ Install:
 - Microsoft Graph authentication for PowerShell:
 
 ```powershell
-Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Scope CurrentUser
 ```
 
 Use a feature operator who can deploy Azure resources, create the required Azure role assignments, prepare the emergency accounts, and hold the Entra roles listed in [identity and permissions](docs/identity-and-authentication.md). Some environments already have the required Microsoft Graph permissions consented. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**.
 
 Email and Teams alerting require Entra `SigninLogs` and `AuditLogs` to already flow to Log Analytics or Microsoft Sentinel. The wizard lets you configure alerting later if those prerequisites are not ready.
 
-`azd up` reuses the existing `azd`, Azure CLI, and Microsoft Graph caches. The Graph context must match the Azure-selected tenant and administrator, contain the complete scopes for the chosen features, and pass a read-only probe. When authentication is needed, the normal operating-system broker or browser opens at most once per hook. No device-code flow or Azure CLI Graph token is used.
+`azd up` reuses the existing `azd`, Azure CLI, and Microsoft Graph caches. The Graph context must match the Azure-selected tenant, administrator, and configured application client ID, contain the complete scopes for the chosen features, and pass a read-only probe. When authentication is needed, the normal operating-system broker or browser opens at most once per hook. No device-code flow or Azure CLI Graph token is used.
 
 ### Deploy
 
-Run:
+Prepare the [delegated Graph app registration](docs/identity-and-authentication.md#microsoft-graph-authentication), then run:
 
 ```powershell
-azd init -t nathanmcnulty/azd-emergency-access && azd up
+azd init -t nathanmcnulty/azd-emergency-access .
+azd env set AZD_GRAPH_CLIENT_ID <application-client-id>
+azd up
 ```
 
-For a reproducible pinned release, use the equivalent two-step form:
+For a reproducible pinned release:
 
 ```powershell
 azd init --template nathanmcnulty/azd-emergency-access --branch v1.0.0

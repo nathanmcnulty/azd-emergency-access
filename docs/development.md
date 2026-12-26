@@ -9,7 +9,7 @@ GitHub Actions pins Pester 6.2.0. To match CI locally, install the test
 dependencies and Bicep once, then run the maintained validator:
 
 ```powershell
-Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Scope CurrentUser -Force
+Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Scope CurrentUser -Force
 Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
 az bicep install --version v0.42.1
 ./scripts/Test-Repository.ps1

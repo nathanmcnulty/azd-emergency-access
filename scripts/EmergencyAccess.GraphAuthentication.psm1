@@ -1,6 +1,7 @@
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'Tenant.Guards.psm1') -Force
+Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
 
 function Get-EmergencyAccessGraphScope {
@@ -84,10 +85,17 @@ function Connect-EmergencyAccessGraph {
         [switch] $AllowContextReplacement
     )
 
+    $clientId = [guid]::Empty
+    if (-not [guid]::TryParse((Get-AzdEnvironmentValue 'AZD_GRAPH_CLIENT_ID'), [ref] $clientId) -or $clientId -in @(
+        [guid]::Empty, [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e'
+    )) {
+        throw 'Set AZD_GRAPH_CLIENT_ID to the application (client) ID of the Emergency Access delegated Graph app registration.'
+    }
     $operator = Get-EmergencyAccessGraphOperatorContext
     return Connect-AzdGraphSession `
         -TenantId $operator.tenantId `
         -ExpectedAccount $operator.account `
+        -ExpectedClientId $clientId `
         -Environment $operator.environment `
         -Scopes $Scopes `
         -ProbeUri $ProbeUri `

@@ -67,11 +67,11 @@ Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'src/functions') -Recurse 
     ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json | Out-Null }
 
 $graphAuthentication = Get-Module -ListAvailable Microsoft.Graph.Authentication |
-    Where-Object Version -ge ([version] '2.30.0') |
+    Where-Object Version -ge ([version] '2.42.0') |
     Sort-Object Version -Descending |
     Select-Object -First 1
 if (-not $graphAuthentication) {
-    throw 'Microsoft.Graph.Authentication 2.30.0 or later is required for offline repository tests.'
+    throw 'Microsoft.Graph.Authentication 2.42.0 or later is required for offline repository tests.'
 }
 
 $pester = Get-Module -ListAvailable Pester |

@@ -23,8 +23,8 @@ try {
     $modulesPath = Join-Path $stagingPath 'Modules'
     [void](New-Item -ItemType Directory -Path $modulesPath)
     Save-Module -Name Microsoft.Graph.Authentication -Path $modulesPath `
-        -RequiredVersion '2.32.0' -Repository PSGallery -Force -ErrorAction Stop
-    if (-not (Test-Path -LiteralPath (Join-Path $modulesPath 'Microsoft.Graph.Authentication\2.32.0\Microsoft.Graph.Authentication.psd1'))) {
+        -RequiredVersion '2.42.0' -Repository PSGallery -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath (Join-Path $modulesPath 'Microsoft.Graph.Authentication\2.42.0\Microsoft.Graph.Authentication.psd1'))) {
         throw 'Microsoft.Graph.Authentication was not included in the Function deployment package.'
     }
 

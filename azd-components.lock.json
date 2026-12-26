@@ -4,19 +4,19 @@
   "components": [
     {
       "id": "deployment-validation",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "bb4d9a26a093d6ee16b3b19f73619a70aecb3592",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
       "files": [
         {
           "source": "components/powershell/deployment-validation/Azd.DeploymentValidation.psd1",
           "target": "scripts/vendor/Azd.DeploymentValidation/Azd.DeploymentValidation.psd1",
-          "sha256": "09feca0f12bf7cd2d2dd68427f5e5efdbaab0d491dbff535cc4db5de99f3c5e7"
+          "sha256": "be59fd08b6ac1c61998b8512c7a9137c0ea8a4d4c563009ec3e0bac66d06ce07"
         },
         {
           "source": "components/powershell/deployment-validation/Azd.DeploymentValidation.psm1",
           "target": "scripts/vendor/Azd.DeploymentValidation/Azd.DeploymentValidation.psm1",
-          "sha256": "6ad1183fb38b1b11283f0ff08c0dbb9f84b0070355521dfa9ec70cba125c653d"
+          "sha256": "29b8a0a9551c6f99fdd90cb5e73710056c6411cde15e5b1da9e65e5cad3725ec"
         },
         {
           "source": "schemas/deployment-validation.schema.json",
@@ -27,19 +27,19 @@
     },
     {
       "id": "graph-delegated-authentication",
-      "version": "0.2.0",
+      "version": "1.2.0",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "2b2e784ba11822272c0e4b8389976f95afafa9b9",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
       "files": [
         {
           "source": "components/powershell/graph-delegated-authentication/Azd.GraphAuthentication.psd1",
           "target": "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
-          "sha256": "6994ecd6dc301649c9c5c53d43ff39e0a930e61c43e443772e9ee0bafc948729"
+          "sha256": "89b67aa08ecca81aa61e30f3b971fe37ce10e8cc1537378c8103a09e5cd67afd"
         },
         {
           "source": "components/powershell/graph-delegated-authentication/Azd.GraphAuthentication.psm1",
           "target": "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
-          "sha256": "f727f0680a6f11be057d5a0993c6fec9917d7de8870685427a5ec8ca4d739b5e"
+          "sha256": "200839d883d648a65ba0cec58d898074f4752fb677144a266b5f2949c848e5b6"
         }
       ]
     }
