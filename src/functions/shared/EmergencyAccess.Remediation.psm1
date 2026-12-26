@@ -21,20 +21,20 @@ function Invoke-ConditionalAccessGraphRequest {
         [string] $Method,
         [Parameter(Mandatory)]
         [string] $Uri,
-        [string] $Body
+        [string] $Body,
+        [scriptblock] $AssertRequestContext
     )
 
+    $parameters = @{ Method = $Method; Uri = $Uri }
+    if ($Body) {
+        $parameters.Body = $Body
+        $parameters.ContentType = 'application/json'
+    }
     for ($attempt = 1; $attempt -le 4; $attempt++) {
+        # Recheck even after backoff. Context failures are never transport retries.
+        if ($AssertRequestContext) { & $AssertRequestContext }
         try {
-            $parameters = @{
-                Method = $Method
-                Uri = $Uri
-            }
-            if ($Body) {
-                $parameters.Body = $Body
-                $parameters.ContentType = 'application/json'
-            }
-            return Invoke-MgGraphRequest @parameters
+            $result = Invoke-MgGraphRequest @parameters
         }
         catch {
             $responseProperty = $_.Exception.PSObject.Properties['Response']
@@ -62,7 +62,16 @@ function Invoke-ConditionalAccessGraphRequest {
             }
             $delaySeconds = [math]::Max(1, [math]::Min(30, $delaySeconds))
             Start-Sleep -Seconds $delaySeconds
+            continue
         }
+        if ($AssertRequestContext) {
+            & $AssertRequestContext
+            if ($Method -eq 'GET' -and ($result.id -isnot [string] -or
+                -not $result.id.Equals($Uri.Split('/')[-1], [StringComparison]::OrdinalIgnoreCase))) {
+                throw 'Unexpected Conditional Access rollback policy.'
+            }
+        }
+        return $result
     }
 }
 
@@ -72,7 +81,8 @@ function Invoke-EmergencyAccessRemediation {
         [Parameter(Mandatory)]
         [string] $EmergencyAccountsGroupObjectId,
         [string] $CAPolicyId,
-        [switch] $SkipManagedIdentityConnection
+        [switch] $SkipManagedIdentityConnection,
+        [scriptblock] $AssertRequestContext
     )
 
     Assert-ObjectId -Name 'EmergencyAccountsGroupObjectId' -Value $EmergencyAccountsGroupObjectId
@@ -89,9 +99,11 @@ function Invoke-EmergencyAccessRemediation {
         }
     }
 
+    $guard = @{}
+    if ($AssertRequestContext -and $CAPolicyId) { $guard.AssertRequestContext = $AssertRequestContext }
     $policies = @(
         if ($CAPolicyId) {
-            Invoke-ConditionalAccessGraphRequest -Method GET `
+            Invoke-ConditionalAccessGraphRequest @guard -Method GET `
                 -Uri "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/$CAPolicyId"
         }
         else {
@@ -134,7 +146,7 @@ function Invoke-EmergencyAccessRemediation {
         }
         try {
             $policyUri = "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/$policyId"
-            $freshPolicy = Invoke-ConditionalAccessGraphRequest -Method GET -Uri $policyUri
+            $freshPolicy = Invoke-ConditionalAccessGraphRequest @guard -Method GET -Uri $policyUri
             $freshUserConditions = $freshPolicy.conditions.users
             $freshIncludeUsers = @($freshUserConditions.includeUsers)
             if ('None' -in $freshIncludeUsers) {
@@ -159,9 +171,9 @@ function Invoke-EmergencyAccessRemediation {
                     }
                 }
             } | ConvertTo-Json -Depth 8 -Compress
-            Invoke-ConditionalAccessGraphRequest -Method PATCH -Uri $policyUri -Body $body | Out-Null
+            Invoke-ConditionalAccessGraphRequest @guard -Method PATCH -Uri $policyUri -Body $body | Out-Null
 
-            $verifiedPolicy = Invoke-ConditionalAccessGraphRequest -Method GET -Uri $policyUri
+            $verifiedPolicy = Invoke-ConditionalAccessGraphRequest @guard -Method GET -Uri $policyUri
             if ($EmergencyAccountsGroupObjectId -notin @($verifiedPolicy.conditions.users.excludeGroups)) {
                 throw "Conditional Access policy '$policyId' did not contain the emergency group after PATCH."
             }
