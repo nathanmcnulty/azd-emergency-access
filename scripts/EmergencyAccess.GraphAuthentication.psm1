@@ -85,12 +85,7 @@ function Connect-EmergencyAccessGraph {
         [switch] $AllowContextReplacement
     )
 
-    $clientId = [guid]::Empty
-    if (-not [guid]::TryParse((Get-AzdEnvironmentValue 'AZD_GRAPH_CLIENT_ID'), [ref] $clientId) -or $clientId -in @(
-        [guid]::Empty, [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e'
-    )) {
-        throw 'Set AZD_GRAPH_CLIENT_ID to the application (client) ID of the Emergency Access delegated Graph app registration.'
-    }
+    $clientId = ConvertTo-EmergencyAccessGraphClientId (Get-AzdEnvironmentValue 'AZD_GRAPH_CLIENT_ID')
     $operator = Get-EmergencyAccessGraphOperatorContext
     return Connect-AzdGraphSession `
         -TenantId $operator.tenantId `

@@ -40,7 +40,6 @@ Prepare the [delegated Graph app registration](docs/identity-and-authentication.
 
 ```powershell
 azd init -t nathanmcnulty/azd-emergency-access .
-azd env set AZD_GRAPH_CLIENT_ID <application-client-id>
 azd up
 ```
 
@@ -51,7 +50,7 @@ azd init --template nathanmcnulty/azd-emergency-access --branch v1.0.0
 azd up
 ```
 
-The first `azd up` walks through:
+The first `azd up` prompts for the application (client) ID if it is missing. You can also set `AZD_GRAPH_CLIENT_ID` in the azd environment before running the wizard. Setup walks through:
 
 - the remediation service, with a scheduled Azure Function recommended for most organizations;
 - creating, reusing, or externally managing the emergency identities;

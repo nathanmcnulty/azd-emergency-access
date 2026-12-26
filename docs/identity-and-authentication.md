@@ -43,7 +43,7 @@ Install the authentication module once:
 Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Scope CurrentUser
 ```
 
-Register a [custom public client for delegated Graph PowerShell](https://learn.microsoft.com/powershell/microsoftgraph/authentication-commands#use-your-own-application) with the delegated permissions and broker or browser redirects for this solution. Set `azd env set AZD_GRAPH_CLIENT_ID <application-client-id>` before upgrading or deploying.
+Register a [custom public client for delegated Graph PowerShell](https://learn.microsoft.com/powershell/microsoftgraph/authentication-commands#use-your-own-application) with the delegated permissions and broker or browser redirects for this solution. Enter the application (client) ID when setup prompts, or set it in advance with `azd env set AZD_GRAPH_CLIENT_ID <application-client-id>`. Noninteractive setup requires it in advance.
 
 The first tenant phase calculates the complete scope set required by the wizard choices and passes it once to the shared `graph-delegated-authentication` component. A delegated `CurrentUser` context is reused only when its tenant, Microsoft Graph cloud, application client ID, administrator account, and scopes match and a harmless user read succeeds. If authentication is actually required, Microsoft Graph PowerShell uses its secured cache, Windows broker, or a normal browser. Later lifecycle phases run the same proof and normally reuse that context without another sign-in.
 

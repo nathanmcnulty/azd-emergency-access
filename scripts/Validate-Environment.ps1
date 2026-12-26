@@ -108,6 +108,25 @@ function Read-WorkspaceConfiguration {
     Set-AzdValue -Name "${Prefix}_NAME" -Value (Read-RequiredInput "$DisplayName workspace name")
 }
 
+function Initialize-EmergencyAccessGraphClient {
+    $configured = Get-AzdEnvironmentValue 'AZD_GRAPH_CLIENT_ID'
+    if (-not [string]::IsNullOrWhiteSpace($configured) -or -not (Test-Interactive)) {
+        $null = ConvertTo-EmergencyAccessGraphClientId $configured
+        return
+    }
+
+    while ($true) {
+        $value = Read-RequiredInput 'Emergency Access delegated Graph application (client) ID'
+        try {
+            $clientId = ConvertTo-EmergencyAccessGraphClientId $value
+            break
+        } catch {
+            Write-Warning $_.Exception.Message
+        }
+    }
+    Set-AzdValue AZD_GRAPH_CLIENT_ID $clientId.Guid
+}
+
 function Assert-GuidValue {
     param([string] $Name, [string] $Value)
 
@@ -181,6 +200,8 @@ Assert-AzdTenantContext
 $guidedSetup = (Test-Interactive) -and (
     -not $env:AZD_DEPLOYMENT_MODE -or $env:AZD_GUIDED_SETUP_ACTIVE -eq 'true'
 )
+Initialize-EmergencyAccessGraphClient
+
 if ($guidedSetup -and $env:AZD_GUIDED_SETUP_ACTIVE -ne 'true') {
     Set-AzdValue AZD_GUIDED_SETUP_ACTIVE 'true'
 }

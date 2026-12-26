@@ -89,4 +89,17 @@ function Get-AzdEnvironmentValue {
     return $null
 }
 
-Export-ModuleMember -Function Assert-TenantMatch, Assert-SubscriptionOwnerTenant, Assert-AzdTenantContext, Get-AzdEnvironmentValue
+function ConvertTo-EmergencyAccessGraphClientId {
+    param([string] $Value)
+
+    $clientId = [guid]::Empty
+    if (-not [guid]::TryParse($Value, [ref] $clientId) -or $clientId -eq [guid]::Empty) {
+        throw 'Set AZD_GRAPH_CLIENT_ID to the nonempty application (client) GUID of the Emergency Access delegated Graph app registration.'
+    }
+    if ($clientId -eq [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e') {
+        throw 'AZD_GRAPH_CLIENT_ID must identify your Emergency Access app registration. The shared Microsoft Graph PowerShell SDK app ID is reserved.'
+    }
+    return $clientId
+}
+
+Export-ModuleMember -Function ConvertTo-EmergencyAccessGraphClientId, Assert-TenantMatch, Assert-SubscriptionOwnerTenant, Assert-AzdTenantContext, Get-AzdEnvironmentValue
