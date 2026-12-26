@@ -274,8 +274,7 @@ Describe 'Lifecycle security wiring' {
         $cleanup | Should -Match '\[Collections\.Generic\.List\[string\]\] \$ChangedPolicyIds'
         $cleanup.IndexOf('try {', $cleanup.LastIndexOf('$changedConditionalAccessPolicies =')) | Should -BeLessThan $cleanup.LastIndexOf('Remove-ConditionalAccessGroupReferences')
         $cleanup | Should -Match 'Invoke-EmergencyAccessRemediation[\s\S]+-CAPolicyId \$policyId'
-        $cleanup | Should -Match 'all removed Conditional Access exclusions were restored'
-        $cleanup | Should -Match '\$attempt -le 4 -and \$groupState -eq ''unknown'''
+        $cleanup | Should -Match 'Invoke-MgGraphRequest -Method DELETE[\s\S]+Assert-CleanupGraphAbsence[\s\S]+azd env set \$object.Ownership'
         $cleanup | Should -Match 'rollback was attempted for every recorded policy change'
         $cleanup | Should -Match 'Connect-EmergencyAccessGraph'
         $cleanup | Should -Match 'AZD_OWNED_EMERGENCY_USER3_ID'

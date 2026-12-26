@@ -22,6 +22,43 @@ function Get-AccessToken {
     return $token
 }
 
+function Assert-CleanupSubscription {
+    param(
+        [Parameter(Mandatory)][string] $SubscriptionId,
+        [Parameter(Mandatory)][hashtable] $Headers
+    )
+
+    $uri = "https://management.azure.com/subscriptions/${SubscriptionId}?api-version=2022-12-01"
+    $read = Invoke-WebRequest -Method GET -Uri $uri -Headers $Headers -MaximumRedirection 0 -ErrorAction Stop
+    $subscription = Read-CleanupResponse -Response $read.BaseResponse -Uri $uri -Status 200 -Content $read.Content
+    if (-not (Test-OwnedObjectId $subscription.GetProperty('subscriptionId').GetString() $SubscriptionId) -or
+        $subscription.GetProperty('id').GetString() -ine "/subscriptions/$SubscriptionId" -or
+        -not (Test-OwnedObjectId $subscription.GetProperty('tenantId').GetString() $env:AZURE_TENANT_ID) -or
+        -not $subscription.GetProperty('state').ValueEquals('Enabled')) {
+        throw 'The Sentinel workspace subscription or tenant could not be verified. Ownership retained.'
+    }
+}
+
+function Assert-WorkspaceResourceAbsent {
+    param(
+        [Parameter(Mandatory)][string] $Uri,
+        [Parameter(Mandatory)][hashtable] $Headers,
+        [Parameter(Mandatory)][string] $ResourceId,
+        [Parameter(Mandatory)][string] $ResourceType
+    )
+
+    $read = Invoke-WebRequest -Method GET -Uri $Uri -Headers $Headers -MaximumRedirection 0 `
+        -SkipHttpErrorCheck -ErrorAction Stop
+    $detail = Read-CleanupResponse -Response $read.BaseResponse -Uri $Uri -Status 404 -Content $read.Content
+    $code = $detail.GetProperty('code')
+    $target = [Text.Json.JsonElement]::new()
+    if ((-not $code.ValueEquals('ResourceNotFound') -and
+            -not ($ResourceType -eq 'roleAssignments' -and $code.ValueEquals('RoleAssignmentDoesNotExist'))) -or
+        ($detail.TryGetProperty('target', [ref]$target) -and -not $ResourceId.Equals($target.GetString(), [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'Exact workspace resource absence was not confirmed. Ownership retained.'
+    }
+}
+
 function Remove-RestResource {
     param(
         [Parameter(Mandatory)][string] $Uri,
@@ -40,6 +77,7 @@ function Remove-RestResource {
 function Remove-GraphResource {
     param([Parameter(Mandatory)][string] $Uri)
 
+    Assert-CleanupGraphContext $graphSession
     try {
         Invoke-MgGraphRequest -Method DELETE -Uri $Uri -ErrorAction Stop | Out-Null
     }
@@ -56,6 +94,7 @@ function Remove-GraphResource {
             throw
         }
     }
+    Assert-CleanupGraphAbsence -Uri $Uri -Session $graphSession
 }
 
 function Clear-AzdEnvironmentValue {
@@ -78,6 +117,12 @@ if ($env:AZD_OWNED_SENTINEL_ALERT_RULE_ID -or
     }
     else {
         $env:AZURE_SUBSCRIPTION_ID
+    }
+    if (-not (Test-CleanupGuid $sentinelSubscriptionId) -or
+        -not (Test-CleanupGuid $env:AZURE_TENANT_ID) -or
+        $env:AZD_SENTINEL_WORKSPACE_RESOURCE_GROUP -notmatch '\A[\w.()-]+(?<!\.)\z' -or
+        $env:AZD_SENTINEL_WORKSPACE_NAME -notmatch '\A[a-zA-Z0-9-]+\z') {
+        throw 'Invalid Sentinel workspace scope. Ownership retained.'
     }
     $armToken = Get-AccessToken `
         -Resource 'https://management.azure.com/' `
@@ -151,12 +196,13 @@ if ($env:AZD_OWNED_SENTINEL_ALERT_RULE_ID -or
         }
         $expectedIdName = $rule.Name.Replace('AZD_OWNED_', 'AZD_')
         $expectedId = [Environment]::GetEnvironmentVariable($expectedIdName)
-        if (-not $expectedId -or $rule.Id -ne $expectedId) {
+        if (-not $expectedId -or -not $rule.Id.Equals($expectedId, [StringComparison]::OrdinalIgnoreCase)) {
             throw "$($rule.Name) does not exactly match deterministic resource record $expectedIdName; refusing deletion."
         }
-        Remove-RestResource `
-            -Uri "https://management.azure.com$($rule.Id)?api-version=$($rule.ApiVersion)" `
-            -Headers $armHeaders
+        $uri = "https://management.azure.com$($rule.Id)?api-version=$($rule.ApiVersion)"
+        Assert-CleanupSubscription -SubscriptionId $sentinelSubscriptionId -Headers $armHeaders
+        Remove-RestResource -Uri $uri -Headers $armHeaders
+        Assert-WorkspaceResourceAbsent -Uri $uri -Headers $armHeaders -ResourceId $rule.Id -ResourceType $rule.Type
         Clear-AzdEnvironmentValue $rule.Name
         if ($rule.Type -eq 'roleAssignments') {
             Clear-AzdEnvironmentValue $expectedIdName
@@ -167,31 +213,28 @@ if ($env:AZD_OWNED_SENTINEL_ALERT_RULE_ID -or
 
 $ownedClientId = $env:AZD_OWNED_FUNCTION_AUTH_CLIENT_ID
 if ($ownedClientId) {
-    if ($env:AZD_FUNCTION_AUTH_CLIENT_ID -and
+    if (-not (Test-CleanupGuid $ownedClientId) -or
+        $env:AZD_FUNCTION_AUTH_CLIENT_ID -and
         -not (Test-OwnedObjectId -CurrentId $env:AZD_FUNCTION_AUTH_CLIENT_ID -OwnedId $ownedClientId)) {
         throw 'Function authentication app ownership no longer matches the configured client ID; refusing deletion.'
     }
 
     $applicationObjectId = $env:AZD_OWNED_FUNCTION_AUTH_APPLICATION_OBJECT_ID
-    $parsedApplicationId = [guid]::Empty
-    if (-not [guid]::TryParse($applicationObjectId, [ref]$parsedApplicationId)) {
+    if (-not (Test-CleanupGuid $applicationObjectId)) {
         throw 'Function authentication application ownership record is invalid; refusing deletion.'
     }
 
     $allowInteractiveGraph = -not (
         $env:CI -or $env:AZD_NON_INTERACTIVE -eq 'true' -or [Console]::IsInputRedirected
     )
-    Connect-EmergencyAccessGraph `
+    $graphSession = Connect-EmergencyAccessGraph `
         -Scopes @('Application.ReadWrite.All') `
         -ProbeUri '/v1.0/applications?$top=1&$select=id' `
         -AllowInteractive:$allowInteractiveGraph `
-        -AllowContextReplacement:$allowInteractiveGraph | Out-Null
+        -AllowContextReplacement:$allowInteractiveGraph
     if ($env:AZD_OWNED_FUNCTION_AUTH_SERVICE_PRINCIPAL_ID) {
-        $parsedServicePrincipalId = [guid]::Empty
-        if (-not [guid]::TryParse(
-            $env:AZD_OWNED_FUNCTION_AUTH_SERVICE_PRINCIPAL_ID,
-            [ref]$parsedServicePrincipalId
-        )) {
+        $principalId = $env:AZD_OWNED_FUNCTION_AUTH_SERVICE_PRINCIPAL_ID
+        if (-not (Test-CleanupGuid $principalId)) {
             throw 'Function authentication service-principal ownership record is invalid; refusing deletion.'
         }
         Remove-GraphResource `
