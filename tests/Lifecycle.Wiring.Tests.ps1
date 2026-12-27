@@ -247,7 +247,7 @@ Describe 'Lifecycle security wiring' {
     }
 
     It 'pins validation dependencies and scopes the catalog token to one step' {
-        $validationWorkflow | Should -Match 'Install-Module Microsoft\.Graph\.Authentication -RequiredVersion 2\.38\.0'
+        $validationWorkflow | Should -Match 'Install-Module Microsoft\.Graph\.Authentication -RequiredVersion 2\.42\.0'
         $validationWorkflow | Should -Match 'Install-Module Pester -RequiredVersion 6\.2\.0'
         $validationWorkflow | Should -Not -Match 'Install-Module Pester -MinimumVersion'
         $graphInstallIndex = $validationWorkflow.IndexOf('Install-Module Microsoft.Graph.Authentication')

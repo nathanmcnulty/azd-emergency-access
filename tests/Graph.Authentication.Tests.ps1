@@ -1,6 +1,6 @@
 BeforeAll {
     $script:repoRoot = Split-Path $PSScriptRoot -Parent
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
     Import-Module (Join-Path $repoRoot 'scripts/EmergencyAccess.GraphAuthentication.psm1') -Force
     Import-Module (Join-Path $repoRoot 'scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
     $script:tenantId = [guid] 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -168,6 +168,7 @@ Describe 'vendored Graph authentication contract' {
         $scopes = @('User.Read.All', 'Group.Read.All')
         $context = [pscustomobject]@{
             TenantId = $tenantId.Guid
+            ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
             Environment = 'Global'
             AuthType = 'Delegated'
             ContextScope = 'CurrentUser'
@@ -197,6 +198,7 @@ Describe 'vendored Graph authentication contract' {
         $global:AzdEmergencyAccessTestGraphContext = $null
         $global:AzdEmergencyAccessTestMatchingContext = [pscustomobject]@{
             TenantId = $tenantId.Guid
+            ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
             Environment = 'Global'
             AuthType = 'Delegated'
             ContextScope = 'CurrentUser'
@@ -222,7 +224,9 @@ Describe 'vendored Graph authentication contract' {
 
             $result.contextReused | Should -BeFalse
             $result.connectInvoked | Should -BeTrue
-            Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 1 -Exactly
+            Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 1 -Exactly -ParameterFilter {
+                -not $ClientId -and $TenantId -eq $script:tenantId.Guid -and $Scopes -contains 'Group.Read.All'
+            }
             Should -Invoke Invoke-MgGraphRequest -ModuleName Azd.GraphAuthentication -Times 1 -Exactly
         }
         finally {

@@ -9,7 +9,7 @@ GitHub Actions pins Pester 6.2.0. To match CI locally, install the test
 dependencies and Bicep once, then run the maintained validator:
 
 ```powershell
-Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Scope CurrentUser -Force
+Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Scope CurrentUser -Force
 Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
 az bicep install --version v0.42.1
 ./scripts/Test-Repository.ps1
@@ -50,7 +50,7 @@ Changes to catalog inputs on `main` trigger [the publishing workflow](../.github
 - Never introduce device-code authentication or stored credentials.
 - Do not weaken exact-ownership teardown guards to make cleanup more convenient.
 
-Protect `main` with required pull requests and the `validate` status check. Create releases only from a verified, GitHub-signed commit on protected `main`, and enable immutable GitHub releases. Follow the [release attestation procedure](release-attestation.md) to verify the signed annotated tag, then verify the exact release tarball and its attestation before making the release public. Download the public release asset and verify the tarball and its attestation again. Direct production consumers to a protected versioned tag or immutable commit rather than floating `main`.
+Protect `main` with required pull requests and the `validate` status check. Create releases only from a verified, GitHub-signed commit on protected `main`, and enable immutable GitHub releases. Follow the [release attestation procedure](release-attestation.md) to verify the protected annotated tag, then verify the exact release tarball and its attestation before making the release public. Download the public release asset and verify the tarball and its attestation again. Direct production consumers to a protected versioned tag or immutable commit rather than floating `main`.
 
 ## Flex Function runtime
 

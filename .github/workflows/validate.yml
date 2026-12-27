@@ -30,7 +30,7 @@ jobs:
       - name: Run remediation tests
         shell: pwsh
         run: |
-          Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Force -Scope CurrentUser
+          Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Force -Scope CurrentUser
           Install-Module Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser
           Import-Module Pester -RequiredVersion 6.2.0 -Force
           Write-Output "Validation Pester: $((Get-Module Pester).Version)"
