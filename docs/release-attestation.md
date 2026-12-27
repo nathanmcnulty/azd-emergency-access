@@ -6,8 +6,8 @@ uploaded assets. GitHub reported its annotated tag object
 `93d49d5ef3cde666ee6f80ef2c7bb608db3b4f93`. Preserve the historical tag
 and release as recorded in [issue #36](https://github.com/nathanmcnulty/azd-emergency-access/issues/36).
 GitHub's generated source links for that version have no provenance from this
-workflow. Start with a new version after the release freeze is lifted and the
-owner separately authorizes the release.
+workflow. The template declares `1.1.0` for the next release. Publish it only
+after the release freeze is lifted and the owner separately authorizes it.
 
 ## Release preflight
 

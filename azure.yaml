@@ -1,6 +1,6 @@
 name: azd-emergency-access
 metadata:
-  template: azd-emergency-access@1.0.0
+  template: azd-emergency-access@1.1.0
 infra:
   provider: bicep
   path: infra
