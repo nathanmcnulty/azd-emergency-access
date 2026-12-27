@@ -7,14 +7,18 @@ Use -Apply to patch local files only. Review the result before azd up.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Source,
-    [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string] $From,
+    [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$')][string] $From,
     [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string] $To,
     [switch] $Apply
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $sourcePath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Source).ProviderPath))
-if ([version]$To.Substring(1) -le [version]$From.Substring(1)) { throw 'Select a newer release.' }
+$baseVersion = [version]($From.Substring(1).Split('-', 2)[0])
+$targetVersion = [version]$To.Substring(1)
+if ($targetVersion -lt $baseVersion -or ($targetVersion -eq $baseVersion -and $From -notlike '*-*')) {
+    throw 'Select a newer release.'
+}
 $projectPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath((Get-Location).ProviderPath))
 if (!(Test-Path -LiteralPath ./azure.yaml -PathType Leaf)) {
     throw 'Run this script from its initialized template root.'
@@ -31,7 +35,7 @@ $base = git -C $sourcePath rev-parse --verify "refs/tags/$From^{commit}"
 $next = git -C $sourcePath rev-parse --verify "refs/tags/$To^{commit}"
 git -C $sourcePath merge-base --is-ancestor $base $next
 function Read-Template([string[]] $Lines) {
-    $match = @($Lines | Select-String '^  template: ([a-zA-Z0-9_-]+@[0-9.]+)\s*$')
+    $match = @($Lines | Select-String '^  template: ((?:[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+@[0-9.]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)\s*$')
     if ($match.Count -ne 1) { throw 'Cannot identify a unique template version.' }
     $match[0].Matches[0].Groups[1].Value
 }
