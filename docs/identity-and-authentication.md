@@ -43,9 +43,7 @@ Install the authentication module once:
 Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Scope CurrentUser
 ```
 
-Register a [custom public client for delegated Graph PowerShell](https://learn.microsoft.com/powershell/microsoftgraph/authentication-commands#use-your-own-application) with the delegated permissions and broker or browser redirects for this solution. Enter the application (client) ID when setup prompts, or set it in advance with `azd env set AZD_GRAPH_CLIENT_ID <application-client-id>`. Noninteractive setup requires it in advance.
-
-The first tenant phase calculates the complete scope set required by the wizard choices and passes it once to the shared `graph-delegated-authentication` component. A delegated `CurrentUser` context is reused only when its tenant, Microsoft Graph cloud, application client ID, administrator account, and scopes match and a harmless user read succeeds. If authentication is actually required, Microsoft Graph PowerShell uses its secured cache, Windows broker, or a normal browser. Later lifecycle phases run the same proof and normally reuse that context without another sign-in.
+The first tenant phase calculates the complete scope set required by the wizard choices and passes it once to the shared `graph-delegated-authentication` component. A delegated `CurrentUser` context is reused only when its tenant, Microsoft Graph cloud, administrator account, and scopes match and a harmless user read succeeds. When sign-in is required, setup calls `Connect-MgGraph -Scopes` through the SDK’s default Microsoft Graph Command Line Tools application. Use the normal broker or browser and the administrator account selected in Azure CLI. A consent administrator can approve the requested scopes for that application when needed. Later lifecycle phases run the same proof and normally reuse that context without another sign-in.
 
 Managed-account setup requests user, group, role-management, Conditional Access, session-revocation, and passkey-policy permissions. TAP additionally requires authentication-method policy and user authentication-method write permissions. External mode requests only the user/group reads needed to prove the supplied objects plus the workload permissions.
 
@@ -61,7 +59,7 @@ For an interactive Azure CLI user, the account is derived automatically and an e
 
 The exact component revision and hashes are recorded in `azd-components.lock.json`. Update it from `azd-reference`; do not edit `scripts/vendor/Azd.GraphAuthentication` locally.
 
-The Graph coordinator 1.2.0 and deployment-validation engine 2.0.1 require PowerShell 7.6 or later. The Function package pins Microsoft.Graph.Authentication 2.42.0 for its managed identity.
+The Graph coordinator 1.3.0 and deployment-validation engine 2.0.1 require PowerShell 7.6 or later. The Function package pins Microsoft.Graph.Authentication 2.42.0 for its managed identity.
 
 Runtime workloads use managed identity with `Policy.Read.All`, `Policy.ReadWrite.ConditionalAccess`, and `Application.Read.All`. `Application.Read.All` is included because Conditional Access PATCH currently requires that application permission in addition to the policy permissions.
 

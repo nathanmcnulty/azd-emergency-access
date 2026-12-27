@@ -1,5 +1,7 @@
 Set-StrictMode -Version Latest
 
+$script:GraphCommandLineToolsClientId = [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e'
+
 function Resolve-AzdGraphScopeSet {
     [CmdletBinding()]
     param(
@@ -166,8 +168,7 @@ function Connect-AzdGraphSession {
         [Parameter(Mandatory)]
         [guid] $TenantId,
 
-        [Parameter(Mandatory)]
-        [guid] $ExpectedClientId,
+        [guid] $ExpectedClientId = $script:GraphCommandLineToolsClientId,
 
         [Parameter(Mandatory)]
         [string[]] $Scopes,
@@ -194,11 +195,10 @@ function Connect-AzdGraphSession {
     )
 
     if ($TenantId -eq [guid]::Empty) { throw 'TenantId must identify a nonempty tenant.' }
-    # Validate the application binding before any Graph command, including
-    # environment discovery. The SDK default is never a solution-owned client.
-    if ($ExpectedClientId -eq [guid]::Empty -or
-        $ExpectedClientId -eq [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e') {
-        throw 'ExpectedClientId must identify a nonempty solution-owned application, not Microsoft Graph Command Line Tools.'
+    if ($ExpectedClientId -eq [guid]::Empty) { throw 'ExpectedClientId must identify a nonempty application.' }
+    $useSdkDefault = $ExpectedClientId -eq $script:GraphCommandLineToolsClientId
+    if ($VerifySetupClient -and $useSdkDefault) {
+        throw 'VerifySetupClient requires an explicit tenant-owned client ID.'
     }
     $expectedAccountName = $ExpectedAccount.Trim()
     if ($expectedAccountName -notmatch '^[^@\s]+@[^@\s]+$') {
@@ -297,7 +297,6 @@ function Connect-AzdGraphSession {
 
     $connectParameters = @{
         TenantId = $TenantId.Guid
-        ClientId = $ExpectedClientId.Guid
         Environment = $environmentName
         Scopes = $requiredScopes
         ContextScope = $ContextScope
@@ -305,6 +304,7 @@ function Connect-AzdGraphSession {
         NoWelcome = $true
         ErrorAction = 'Stop'
     }
+    if (-not $useSdkDefault) { $connectParameters.ClientId = $ExpectedClientId.Guid }
     try {
         Connect-MgGraph @connectParameters | Out-Null
     }

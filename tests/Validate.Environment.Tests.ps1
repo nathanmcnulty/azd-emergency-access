@@ -7,10 +7,7 @@ Describe 'Early environment tenant validation' {
         $script:wrongTenantId = '44444444-4444-4444-8444-444444444444'
 
         function Invoke-ValidationFixture {
-            param(
-                [AllowNull()][string] $TenantId,
-                [string] $ClientId = '88888888-8888-4888-8888-888888888888'
-            )
+            param([AllowNull()][string] $TenantId)
 
             $fixtureRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
@@ -64,7 +61,6 @@ exit 0
                 AZURE_LOCATION = 'westus2'
                 AZURE_ENV_NAME = 'ea006-fixture'
                 AZD_DEPLOYMENT_MODE = 'function-scheduled'
-                AZD_GRAPH_CLIENT_ID = $ClientId
                 AZD_SCHEDULE_CRON = '0 0 */6 * * *'
                 AZD_SCHEDULE_INTERVAL = '6'
                 AZD_SCHEDULE_FREQUENCY = 'Hour'
@@ -138,38 +134,6 @@ exit 0
         $result.StandardOutput | Should -Not -Match 'Emergency access setup'
         $result.StandardOutput | Should -Not -Match 'Choose how Conditional Access exclusions will be maintained'
         $result.StandardOutput | Should -Not -Match 'Choose how emergency identities will be prepared'
-    }
-
-    It 'stops noninteractive setup on an unusable client ID (<Value>)' -ForEach @(
-        @{ Value = ''; ErrorPattern = 'nonempty application' },
-        @{ Value = 'invalid'; ErrorPattern = 'nonempty application' },
-        @{ Value = '14d82eec-204b-4c2f-b7e8-296a70dab67e'; ErrorPattern = 'SDK app ID is reserved' }
-    ) {
-        $result = Invoke-ValidationFixture -TenantId $script:actualTenantId -ClientId $Value
-        $result.ExitCode | Should -Not -Be 0
-        $result.StandardError | Should -Match $ErrorPattern
-        $result.StandardOutput | Should -Not -Match 'Environment contract validated'
-        @($result.AzdCalls | Where-Object { $_ -like 'env set*' }).Count | Should -Be 0
-    }
-
-    It 'reprompts for the guided client and persists only the valid registration' {
-        Import-Module (Join-Path $PSScriptRoot '../scripts/Tenant.Guards.psm1') -Force
-        $ast = [Management.Automation.Language.Parser]::ParseFile($script:validateEnvironmentPath, [ref]$null, [ref]$null)
-        $initializer = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -eq 'Initialize-EmergencyAccessGraphClient' }, $false)
-        $initialize = $initializer.Body.GetScriptBlock()
-        $values = [Collections.Generic.Queue[string]]::new()
-        $values.Enqueue('14d82eec-204b-4c2f-b7e8-296a70dab67e')
-        $values.Enqueue('88888888-8888-4888-8888-888888888888')
-        $writes = [Collections.Generic.List[string]]::new()
-        function Get-AzdEnvironmentValue { $null }
-        function Test-Interactive { $true }
-        function Read-RequiredInput { $values.Dequeue() }
-        function Set-AzdValue($Name, $Value) { $writes.Add("$Name=$Value") }
-
-        & $initialize
-        $values.Count | Should -Be 0
-        $writes.ToArray() | Should -Be @('AZD_GRAPH_CLIENT_ID=88888888-8888-4888-8888-888888888888')
     }
 
     It 'selects a matching requested subscription from another active cached subscription' {

@@ -32,11 +32,11 @@ Use a feature operator who can deploy Azure resources, create the required Azure
 
 Email and Teams alerting require Entra `SigninLogs` and `AuditLogs` to already flow to Log Analytics or Microsoft Sentinel. The wizard lets you configure alerting later if those prerequisites are not ready.
 
-`azd up` reuses the existing `azd`, Azure CLI, and Microsoft Graph caches. The Graph context must match the Azure-selected tenant, administrator, and configured application client ID, contain the complete scopes for the chosen features, and pass a read-only probe. When authentication is needed, the normal operating-system broker or browser opens at most once per hook. No device-code flow or Azure CLI Graph token is used.
+`azd up` reuses the existing `azd`, Azure CLI, and Microsoft Graph caches. The Graph context must match the Azure-selected tenant and administrator, contain the complete scopes for the chosen features, and pass a read-only probe. When authentication is needed, the normal operating-system broker or browser opens at most once per hook. No device-code flow or Azure CLI Graph token is used.
 
 ### Deploy
 
-Prepare the [delegated Graph app registration](docs/identity-and-authentication.md#microsoft-graph-authentication), then run:
+Run:
 
 ```powershell
 azd init -t nathanmcnulty/azd-emergency-access .
@@ -50,7 +50,7 @@ azd init --template nathanmcnulty/azd-emergency-access --branch v1.0.0
 azd up
 ```
 
-The first `azd up` prompts for the application (client) ID if it is missing. You can also set `AZD_GRAPH_CLIENT_ID` in the azd environment before running the wizard. Setup walks through:
+The first `azd up` walks through:
 
 - the remediation service, with a scheduled Azure Function recommended for most organizations;
 - creating, reusing, or externally managing the emergency identities;

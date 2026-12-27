@@ -4,7 +4,6 @@ BeforeAll {
     Import-Module (Join-Path $repoRoot 'scripts/EmergencyAccess.GraphAuthentication.psm1') -Force
     Import-Module (Join-Path $repoRoot 'scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
     $script:tenantId = [guid] 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-    $script:clientId = [guid]'44444444-4444-4444-8444-444444444444'
     $script:expectedAccount = 'admin@example.com'
 }
 
@@ -50,8 +49,6 @@ Describe 'Emergency Access Graph scope planning' {
 
 Describe 'Emergency Access shared Graph adapter' {
     BeforeEach {
-        $script:previousClientId = $env:AZD_GRAPH_CLIENT_ID
-        $env:AZD_GRAPH_CLIENT_ID = $script:clientId.Guid
         Mock Get-EmergencyAccessGraphOperatorContext -ModuleName EmergencyAccess.GraphAuthentication {
             [pscustomobject]@{
                 tenantId = $tenantId
@@ -71,17 +68,6 @@ Describe 'Emergency Access shared Graph adapter' {
         }
     }
 
-    AfterEach {
-        $env:AZD_GRAPH_CLIENT_ID = $script:previousClientId
-    }
-
-    It 'rejects the SDK application before calling the coordinator' {
-        $env:AZD_GRAPH_CLIENT_ID = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
-        { Connect-EmergencyAccessGraph -Scopes 'User.Read.All' -ProbeUri '/v1.0/users' } |
-            Should -Throw '*AZD_GRAPH_CLIENT_ID*'
-        Should -Invoke Connect-AzdGraphSession -ModuleName EmergencyAccess.GraphAuthentication -Times 0 -Exactly
-    }
-
     It 'makes one explicitly authorized shared call with exact tenant account cloud scopes and probe' {
         $scopes = @('User.Read.All', 'Group.Read.All')
 
@@ -94,7 +80,6 @@ Describe 'Emergency Access shared Graph adapter' {
         Should -Invoke Connect-AzdGraphSession -ModuleName EmergencyAccess.GraphAuthentication -Times 1 -Exactly -ParameterFilter {
             $TenantId -eq $script:tenantId -and
             $ExpectedAccount -eq $script:expectedAccount -and
-            $ExpectedClientId -eq $script:clientId -and
             $Environment -eq 'Global' -and
             $ProbeUri -eq '/v1.0/users?$top=1&$select=id' -and
             $AllowInteractive -and
@@ -183,7 +168,7 @@ Describe 'vendored Graph authentication contract' {
         $scopes = @('User.Read.All', 'Group.Read.All')
         $context = [pscustomobject]@{
             TenantId = $tenantId.Guid
-            ClientId = $clientId.Guid
+            ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
             Environment = 'Global'
             AuthType = 'Delegated'
             ContextScope = 'CurrentUser'
@@ -197,7 +182,6 @@ Describe 'vendored Graph authentication contract' {
 
         $result = Connect-AzdGraphSession `
             -TenantId $tenantId `
-            -ExpectedClientId $clientId `
             -ExpectedAccount $expectedAccount `
             -Environment Global `
             -Scopes $scopes `
@@ -214,7 +198,7 @@ Describe 'vendored Graph authentication contract' {
         $global:AzdEmergencyAccessTestGraphContext = $null
         $global:AzdEmergencyAccessTestMatchingContext = [pscustomobject]@{
             TenantId = $tenantId.Guid
-            ClientId = $clientId.Guid
+            ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
             Environment = 'Global'
             AuthType = 'Delegated'
             ContextScope = 'CurrentUser'
@@ -231,7 +215,6 @@ Describe 'vendored Graph authentication contract' {
 
             $result = Connect-AzdGraphSession `
                 -TenantId $tenantId `
-                -ExpectedClientId $clientId `
                 -ExpectedAccount $expectedAccount `
                 -Environment Global `
                 -Scopes $scopes `
@@ -241,7 +224,9 @@ Describe 'vendored Graph authentication contract' {
 
             $result.contextReused | Should -BeFalse
             $result.connectInvoked | Should -BeTrue
-            Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 1 -Exactly -ParameterFilter { $ClientId -eq $script:clientId.Guid }
+            Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 1 -Exactly -ParameterFilter {
+                -not $ClientId -and $TenantId -eq $script:tenantId.Guid -and $Scopes -contains 'Group.Read.All'
+            }
             Should -Invoke Invoke-MgGraphRequest -ModuleName Azd.GraphAuthentication -Times 1 -Exactly
         }
         finally {

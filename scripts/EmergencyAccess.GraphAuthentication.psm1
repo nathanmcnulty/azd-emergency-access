@@ -85,12 +85,10 @@ function Connect-EmergencyAccessGraph {
         [switch] $AllowContextReplacement
     )
 
-    $clientId = ConvertTo-EmergencyAccessGraphClientId (Get-AzdEnvironmentValue 'AZD_GRAPH_CLIENT_ID')
     $operator = Get-EmergencyAccessGraphOperatorContext
     return Connect-AzdGraphSession `
         -TenantId $operator.tenantId `
         -ExpectedAccount $operator.account `
-        -ExpectedClientId $clientId `
         -Environment $operator.environment `
         -Scopes $Scopes `
         -ProbeUri $ProbeUri `
