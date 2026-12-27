@@ -100,6 +100,23 @@ Only one remediation mode is deployed per azd environment. All runtime access to
 
 The guided Teams option asks for a copied Teams channel link, creates the connection, prints one consent link, and enables the playbook after authorization. A webhook and a pre-authorized API connection remain available for advanced environments.
 
+## Upgrade an existing project
+
+Use PowerShell 7.6 or later and a separate trusted Git checkout containing
+both the installed and target release tags. From the root of your initialized
+project, use the helper from the reviewed target:
+
+```powershell
+../upstream/scripts/Update-Solution.ps1 -Source ../upstream -From $installedTag -To $targetTag
+```
+
+Review the release notes, permission changes, and preview. Resolve conflicts
+before repeating the command with `-Apply`. The upgrade preserves `.azure/`,
+local reports, `.env`, `.azdignore`, and nonconflicting edits. It works with
+source archives and `azd init` projects, including CRLF checkouts. Review the updated project
+before running `azd up` separately. For a project without a known source tag,
+identify its baseline and review the migration manually.
+
 ## Documentation
 
 | Guide | Use it for |
@@ -111,6 +128,7 @@ The guided Teams option asks for a copied Teams channel link, creates the connec
 | [Configuration reference](docs/configuration.md) | Environment variables, existing identities, and automation |
 | [Operations](docs/operations.md) | Verification, troubleshooting, maintenance, and cleanup |
 | [Development and publishing](docs/development.md) | Repository validation, generated templates, and catalog updates |
+| [Release provenance](docs/release-attestation.md) | Verifying source bundles and update notices |
 | [Future administrator experience](FUTURE.md) | Deferred workspace discovery, central health monitoring, and drill orchestration |
 
 ## Cleanup

@@ -24,6 +24,36 @@ owner separately authorizes the release.
   record and immutable tag protection are required to detect replacement of an
   annotation on the same commit.
 
+## Optional solution update notice
+
+For a stable release, make `metadata.template` in the reviewed source match
+the version tag. Add migration guidance to the annotated tag message and
+include an `Azd-Impact` trailer after a blank line:
+
+```text
+Describe the permission or configuration changes operators need to review.
+
+Azd-Impact: both
+```
+
+Use `routine`, `configuration`, `permissions`, `both`, or `review`. The
+notice covers the immediately previous stable tag. Major version changes and
+`review` mark the transition as breaking. The first stable release has no
+previous transition.
+
+The tag workflow produces the source bundle through the existing path. With
+the trailer, it also generates and attests `azd-solution-update.json` as a
+separate Actions artifact named `solution-update-notice`. To preview the
+asset locally from a checkout of that exact tagged commit:
+
+```bash
+python3 -B scripts/solution_release.py --from-tag "$tag" "$commit"
+```
+
+For an already authorized release, attach the verified notice separately from
+the existing source archive. Apply the same run, tag, and `verify_source`
+checks to the downloaded notice and compare the published bytes.
+
 ## Verify and distribute the source archive
 
 Set `tag`, `commit` (full SHA), and `run_id` in Bash using the recorded release
